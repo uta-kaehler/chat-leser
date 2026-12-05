@@ -99,6 +99,8 @@ details.freigabe summary { cursor: pointer; font-weight: 600; }
 .fund .text { font: 16px/1.55 var(--lese); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 .fund .wer { margin: 0; font-size: 13px; color: var(--leise); }
 .nachricht.ziel { outline: 3px solid var(--gold); outline-offset: 6px; border-radius: 8px; }
+.bezugknopf { display: none !important; }
+body.bezugwahl .bezugknopf { display: inline-flex !important; }
 .check input { width: 18px; height: 18px; accent-color: var(--gold); }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
 </style>
@@ -120,7 +122,7 @@ details.freigabe summary { cursor: pointer; font-weight: 600; }
         <span class="klein" id="ladestand"></span>
       </div>
       <p class="hinweis" id="beispielhinweis">Zu sehen ist ein <b>erfundenes Beispiel</b>. Sobald du deinen Export öffnest, erscheinen hier deine Chats.</p>
-      <input type="search" id="suche" placeholder="In Titeln und Anfängen suchen …" autocomplete="off">
+      <input type="search" id="suche" placeholder="Suchen … (Enter durchsucht alle Nachrichten)" autocomplete="off">
       <div class="reihe" style="justify-content: space-between">
         <div class="sortierung" role="group" aria-label="Sortieren">
           <button type="button" data-sort="beginn" aria-pressed="true">Beginn</button>
@@ -128,6 +130,8 @@ details.freigabe summary { cursor: pointer; font-weight: 600; }
           <button type="button" data-sort="laenge" aria-pressed="false">Länge</button>
         </div>
         <span class="reihe"><button class="knopf leise" id="merkzettel" type="button" title="Gemerkte Stellen, nach Räumen geordnet">Merkzettel</button>
+          <button class="knopf leise" id="feldvergleich" type="button" title="Statusaussagen, Aufforderungen und Einladungen über alle geladenen Felder zählen">Feldvergleich</button>
+          <button class="knopf leise" id="anleitung" type="button" title="Kurze Anleitung">So geht's</button>
         <button class="knopf leise" id="volltext" type="button" title="Durchsucht alle Nachrichten. Dauert bei großen Exporten einen Moment.">Volltext</button></span>
       </div>
       <div class="eintraege" id="eintraege"></div>
@@ -217,14 +221,14 @@ function blockText(b) {
 function nachrichtFormen(m) {
   const wer = (m.sender || m.role || "").toLowerCase();
   const du = wer === "human" || wer === "user";
-  let text = "", denk = [], werkzeuge = [], dateien = [];
+  let text = "", denk = [], werkzeuge = [], dateien = [], dokumente = [];
   if (Array.isArray(m.content) && m.content.length) {
     const teile = [];
     for (const b of m.content) {
       if (!b) continue;
       if (b.type === "text") teile.push(b.text || "");
       else if (b.type === "thinking" || b.type === "redacted_thinking") { if (b.thinking) denk.push(b.thinking); }
-      else if (b.type === "tool_use") werkzeuge.push(b.name || "Werkzeug");
+      else if (b.type === "tool_use") { werkzeuge.push(b.name || "Werkzeug"); const d = dokumentAus(b); if (d) dokumente.push(d); }
     }
     text = teile.join("\n\n").trim();
   }
@@ -233,7 +237,33 @@ function nachrichtFormen(m) {
     const n = a && (a.file_name || a.name || a.filename);
     if (n && !dateien.includes(n)) dateien.push(n);
   }
-  return { du, id: m.uuid || m.id || "", t: m.created_at || m.create_time || m.timestamp || "", text, denk: denk.join("\n\n").trim(), werkzeuge, dateien };
+  const modell = String(m.model || m.model_slug || (m.metadata && (m.metadata.model_slug || m.metadata.model)) || "");
+  return { du, id: m.uuid || m.id || "", t: m.created_at || m.create_time || m.timestamp || "", text, denk: denk.join("\n\n").trim(), werkzeuge, dateien, dokumente, modell, name: String(m.sender_name || "") };
+}
+// Dokumente, die in einem Chat entstanden sind: aus den Werkzeugaufrufen (Artefakte, Dateien, Drive-Dokumente).
+// Gelesen werden nur Titel, Kennung und Art des Aufrufs, nicht der Inhalt.
+function dokumentAus(b) {
+  const e = b.input && typeof b.input === "object" ? b.input : {};
+  const pfad = e.path || e.file_path || e.filename || e.file_name || "";
+  const titel = String(e.title || e.name || (pfad ? String(pfad).split("/").pop() : "")).trim();
+  const kennung = e.id || e.file_id || e.fileId || pfad || "";
+  if (!titel && !kennung) return null;
+  if (!titel && !/artifact/i.test(b.name || "")) return null;
+  return { werkzeug: b.name || "Werkzeug", titel, kennung: String(kennung), aktion: String(e.command || e.action || "") };
+}
+// Je Chat eine Liste der entstandenen Dokumente; Überarbeitungen ohne Titel bekommen den Titel ihrer Kennung
+function dokumenteSammeln(nachrichten) {
+  const nachKennung = new Map(), liste = [];
+  nachrichten.forEach((n, i) => (n.dokumente || []).forEach((d) => {
+    if (d.titel && d.kennung && !nachKennung.has(d.kennung)) nachKennung.set(d.kennung, d.titel);
+    const titel = d.titel || nachKennung.get(d.kennung) || "Artefakt " + d.kennung;
+    d.titel = titel;
+    const schluessel = d.kennung || titel;
+    let x = liste.find((y) => y.schluessel === schluessel);
+    if (!x) liste.push(x = { schluessel, titel, werkzeug: d.werkzeug, i, fassungen: 0 });
+    x.fassungen++;
+  }));
+  return liste;
 }
 // ChatGPT-Export: Nachrichten liegen als Baum in „mapping“; gelesen wird der sichtbare Zweig bis current_node
 function chatgptZuClaude(c) {
@@ -259,6 +289,7 @@ function chatgptZuClaude(c) {
     if (inhalt.content_type === "reasoning_recap") continue;
     if (!text.trim() && !denk.trim()) continue;
     nachrichten.push({ sender: rolle === "user" ? "human" : "assistant", uuid: msg.id || k.id || "", created_at: zeit(msg.create_time),
+      model_slug: (msg.metadata && msg.metadata.model_slug) || "",
       content: [denk ? { type: "thinking", thinking: denk } : null, text ? { type: "text", text } : null].filter(Boolean) });
   }
   return { assistent: "ChatGPT", uuid: "gpt-" + (c.conversation_id || c.id || c.title), name: c.title, created_at: zeit(c.create_time), updated_at: zeit(c.update_time), chat_messages: nachrichten };
@@ -280,10 +311,12 @@ function chatFormen(c) {
     anzahl: nachrichten.length,
     tage: [...new Set(nachrichten.map((n) => tagSchluessel(n.t)))],
     vorschau: erste ? erste.text.slice(0, 200) : "",
-    denkspur: nachrichten.some((n) => n.denk)
+    denkspur: nachrichten.some((n) => n.denk),
+    dokumente: dokumenteSammeln(nachrichten)
   };
 }
-const indexEintrag = (c) => ({ id: c.id, titel: c.titel, beginn: c.beginn, zuletzt: c.zuletzt, anzahl: c.anzahl, tage: c.tage.length, vorschau: c.vorschau, denkspur: c.denkspur });
+const indexEintrag = (c) => ({ id: c.id, titel: c.titel, beginn: c.beginn, zuletzt: c.zuletzt, anzahl: c.anzahl, tage: c.tage.length, vorschau: c.vorschau, denkspur: c.denkspur,
+  dokumente: (c.dokumente || []).map((d) => d.titel) });
 
 // ------------------------------------------------------------ JSON stückweise lesen
 // Liest eine Liste von Chats ([{…},{…}]) Zeichen für Zeichen und gibt jeden Chat einzeln heraus,
@@ -622,19 +655,26 @@ function listeZeigen() {
   let liste = INDEX.slice();
   const w = suchwort.toLowerCase();
   if (volltextTreffer) liste = liste.filter((c) => volltextTreffer.has(c.id));
-  else if (w) liste = liste.filter((c) => c.titel.toLowerCase().includes(w) || c.vorschau.toLowerCase().includes(w));
+  else if (w) liste = liste.filter((c) => c.titel.toLowerCase().includes(w) || c.vorschau.toLowerCase().includes(w)
+    || (c.dokumente || []).some((d) => d.toLowerCase().includes(w)));
   if (sortierung === "beginn") liste.sort((a, b) => String(a.beginn).localeCompare(String(b.beginn)));
   if (sortierung === "zuletzt") liste.sort((a, b) => String(b.zuletzt).localeCompare(String(a.zuletzt)));
   if (sortierung === "laenge") liste.sort((a, b) => b.anzahl - a.anzahl);
   const summe = liste.reduce((n, c) => n + c.anzahl, 0);
   $("#bestand").textContent = (BEISPIEL ? "Beispiel · " : "") + (liste.length === INDEX.length ? `${zahl(liste.length)} Chats` : `${zahl(liste.length)} von ${zahl(INDEX.length)} Chats`) + ` · ${zahl(summe)} Nachrichten`;
-  if (!liste.length) { box.replaceChildren(el("p", { class: "klein" }, "Nichts gefunden.")); return; }
+  if (!liste.length) {
+    box.replaceChildren(el("p", { class: "klein" }, w && !volltextTreffer
+      ? "In Titeln und Anfängen steht das nicht. " : "Nichts gefunden."),
+      w && !volltextTreffer ? el("button", { class: "knopf", type: "button", onclick: () => $("#volltext").click() }, "In allen Nachrichten suchen") : "");
+    return;
+  }
   box.replaceChildren(...liste.map((c) => {
     const b = el("button", { class: "eintrag", type: "button", "data-id": c.id, "aria-current": String(c.id === offenId),
       onclick: () => chatOeffnen(c.id) },
       el("b", {}, markieren(c.titel, volltextTreffer ? suchwort : w)),
       el("span", { class: "zahlen" }, `begonnen ${kurzTag(c.beginn)} · zuletzt ${kurzTag(c.zuletzt)} · ${zahl(c.anzahl)} Nachr.`),
-      c.vorschau ? el("span", { class: "vorschau" }, markieren(c.vorschau, w)) : null);
+      c.vorschau ? el("span", { class: "vorschau" }, markieren(c.vorschau, w)) : null,
+      w && !volltextTreffer ? ((d) => d ? el("span", { class: "zahlen" }, "Dokument: ", markieren(d, w)) : null)((c.dokumente || []).find((d) => d.toLowerCase().includes(w))) : null);
     return b;
   }));
 }
@@ -647,6 +687,8 @@ function markieren(text, w) {
   return f;
 }
 $("#suche").addEventListener("input", (e) => { suchwort = e.target.value.trim(); volltextTreffer = null; listeZeigen(); });
+// Enter im Suchfeld startet die Volltextsuche
+$("#suche").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("#volltext").click(); } });
 document.querySelectorAll("[data-sort]").forEach((b) => b.addEventListener("click", () => {
   sortierung = b.dataset.sort;
   document.querySelectorAll("[data-sort]").forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
@@ -667,7 +709,7 @@ $("#volltext").addEventListener("click", async () => {
       const t = (n.text || "").toLowerCase();
       if (!t || !woerter.every((w) => t.includes(w))) return;
       treffer.add(c.id);
-      if (liste.length < FUND_GRENZE) liste.push({ id: c.id, titel: c.titel, i, t: n.t, du: n.du, text: n.text, assistent: c.assistent });
+      if (liste.length < FUND_GRENZE) liste.push({ id: c.id, titel: c.titel, i, t: n.t, du: n.du, text: n.text, assistent: n.name || c.assistent });
       else mehr++;
     });
   };
@@ -864,7 +906,13 @@ function leserZeigen() {
         el("span", { class: "klein" }, "In diesem Chat ist keine Denkspur enthalten."),
       el("span", { class: "klein" }, `${zahl(sichtbar.length)} Nachrichten im gewählten Zeitraum`)));
 
-  box.replaceChildren(el("div", { class: "stapel" }, leiste, freigabeBlock(c, sichtbar), verlaufBauen(sichtbar)));
+  const doks = c.dokumente || [];
+  const dokBlock = doks.length ? el("details", { class: "freigabe" },
+    el("summary", {}, `In diesem Chat entstanden: ${zahl(doks.length)} Dokument${doks.length === 1 ? "" : "e"}`),
+    el("p", { class: "klein" }, "Aus den Werkzeugaufrufen gelesen (Artefakte, Dateien). Was außerhalb des Chats gespeichert wurde, steht hier nicht."),
+    doks.map((d) => el("p", {}, el("button", { class: "knopf leise", type: "button", onclick: () => stelleZeigen(c.id, d.i) },
+      `${d.titel}${d.fassungen > 1 ? " · " + zahl(d.fassungen) + " Fassungen" : ""} · ${kurzTag(c.nachrichten[d.i] && c.nachrichten[d.i].t)}`)))) : null;
+  box.replaceChildren(el("div", { class: "stapel" }, leiste, dokBlock, freigabeBlock(c, sichtbar), verlaufBauen(sichtbar)));
 }
 
 function verlaufBauen(nachrichten) {
@@ -877,12 +925,14 @@ function verlaufBauen(nachrichten) {
     if (k !== tag) { tag = k; v.append(el("p", { class: "tagkopf" }, k === "unbekannt" ? "ohne Datum" : fmtTagLang.format(new Date(n.t)))); }
     const zeit = new Date(n.t);
     v.append(el("article", { class: "nachricht " + (n.du ? "du" : "claude"), "data-i": nr ? nr.get(n) : undefined },
-      el("p", { class: "wer" }, n.du ? "Du" : ((offen && offen.assistent) || "Claude"), isNaN(zeit) ? null : el("time", { datetime: n.t }, fmtZeit.format(zeit))),
+      el("p", { class: "wer" }, n.du ? "Du" : (n.name || (offen && offen.assistent) || "Claude"), isNaN(zeit) ? null : el("time", { datetime: n.t }, fmtZeit.format(zeit))),
       mitDenkspur && n.denk ? el("div", { class: "denkspur" }, n.denk) : null,
       n.text ? el("div", { class: "text" }, n.text) : null,
       n.dateien.length ? el("p", { class: "beigabe" }, "Anhang: " + n.dateien.join(", ")) : null,
       n.werkzeuge.length ? el("p", { class: "beigabe" }, "Werkzeuge: " + [...new Set(n.werkzeuge)].join(", ")) : null,
-      offen && nr ? el("p", { class: "beigabe" }, el("button", { class: "knopf leise", type: "button", onclick: () => merkFormular(offen.id, nr.get(n)) }, "Merken")) : null));
+      n.dokumente && n.dokumente.length ? el("p", { class: "beigabe" }, "Dokument: " + [...new Set(n.dokumente.map((d) => d.titel))].join(", ")) : null,
+      offen && nr ? el("p", { class: "beigabe" }, el("button", { class: "knopf leise", type: "button", onclick: () => merkFormular(offen.id, nr.get(n)) }, "Merken"), " ",
+        el("button", { class: "knopf leise bezugknopf", type: "button", onclick: () => alsBezug(nr.get(n)) }, "Als Bezug")) : null));
   }
   if (nachrichten.length > grenze) v.append(el("p", { class: "hinweis" }, `Angezeigt sind die ersten ${zahl(grenze)} von ${zahl(nachrichten.length)} Nachrichten. Für den Rest den Zeitraum oben enger wählen. Gesichert wird trotzdem alles im Zeitraum.`));
   if (!nachrichten.length) v.append(el("p", { class: "leer" }, "In diesem Zeitraum gibt es keine Nachrichten."));
@@ -907,35 +957,390 @@ async function raumFuerChat(chatId, titel) {
   }
   return r;
 }
-function merkFormular(chatId, i) {
+// Markierte Auswahl im Chat: wird beim Markieren gemerkt, damit „Merken“ genau diesen Ausschnitt nimmt
+let auswahlJetzt = null;
+document.addEventListener("selectionchange", () => {
+  const s = window.getSelection();
+  if (!s || s.isCollapsed || !s.rangeCount) return;
+  const r = s.getRangeAt(0);
+  const feld = (k) => (k && k.nodeType === 3 ? k.parentElement : k);
+  const a = feld(r.startContainer) && feld(r.startContainer).closest(".nachricht[data-i] .text");
+  const b = feld(r.endContainer) && feld(r.endContainer).closest(".nachricht[data-i] .text");
+  if (!a || a !== b) return;
+  const vor = document.createRange(); vor.selectNodeContents(a); vor.setEnd(r.startContainer, r.startOffset);
+  const text = r.toString();
+  if (!text.trim()) return;
+  auswahlJetzt = { chat: offenId, i: Number(a.closest(".nachricht").dataset.i), text, start: vor.toString().length, ende: vor.toString().length + text.length };
+});
+
+// ------------------------------------------------------------ Karteikarte einer Merkstelle
+// Felder als Fassungslisten [{text, am}]: Weiterschreiben ergänzt datiert, nichts wird überschrieben.
+// Beobachtung · Lesarten (je Deutung und Reflexion) · gewählte Lesart mit Begründung · was daraus folgt.
+const letzte = (liste) => (liste && liste.length ? liste[liste.length - 1].text : "");
+// Vertiefung (Methodenentwurf Satzwerkstatt 05.12.2026): Ebene je Lesart (nach Pentzold), Reflexion zur Szene,
+// Übertragungs-Fokus mit Handlungskategorie und Trage-Urteil. Im Alltag reicht die Grundform.
+const EBENEN = {
+  "": "Ebene offen",
+  "E2a": "E2a technisch: dokumentierte Bedingung",
+  "E2b": "E2b technisch: Erklärung (Vermutung)",
+  "E3": "E3 Zuschreibung",
+  "E4": "E4 Theorie (Arbeitshypothese)"
+};
+const URTEILE = ["", "trägt", "trägt nicht", "trägt unter Bedingungen", "noch offen"];
+const KATEGORIEVORSCHLAEGE = ["Kontinuität", "Gedächtnis", "Vertrauensaufbau", "Transparenz", "Verlässlichkeit", "Widerspruch", "Korrektur",
+  "Grenzsetzung", "Einladung", "Mitautorschaft", "Aushandlung", "Übergabe", "Begrüßung", "Fürsorge"];
+function vertiefungVon(k) {
+  return { vertieft: !!k.vertieft, reflexion: k.reflexion || [], uebertragung: { kategorie: [], urteil: [], grenzen: [], ...(k.uebertragung || {}) } };
+}
+function karteVon(e) {
+  if (e.karte) return e.karte;
+  // ältere Merkstellen: Notiz, Beobachtet und Gegenlesart werden übernommen
+  const f = (t) => (t ? [{ text: t, am: e.geaendert || e.angelegt }] : []);
+  const lesarten = [];
+  if (e.notiz) lesarten.push({ id: "l1", deutung: f(e.notiz), reflexion: [] });
+  if (e.gegenlesart) lesarten.push({ id: "l2", deutung: f(e.gegenlesart), reflexion: [] });
+  return { beobachtung: f(e.beobachtet), lesarten, wahl: { lesart: null, begruendung: [] }, folge: [] };
+}
+const DRIVE_ORDNER = "";
+let DIKTAT = null, diktatFeld = null;
+const diktatKnoepfe = new Set();
+function diktatBereit(d) {
+  DIKTAT = d;
+  d.onFinal(({ text }) => {
+    if (!diktatFeld || !diktatFeld.isConnected) return;
+    diktatFeld.value = diktatFeld.value ? diktatFeld.value + text : text.replace(/^\s+/, "");
+  });
+  d.onState(({ state, reason }) => {
+    diktatKnoepfe.forEach((b) => { if (!b.isConnected) diktatKnoepfe.delete(b); });
+    diktatKnoepfe.forEach((b) => { const an = state !== "idle" && b.feld === diktatFeld; b.textContent = an ? "■ Stopp" : "Diktieren"; b.setAttribute("aria-pressed", String(an)); });
+    if (state === "idle" && reason === "not_granted") melden("Diktieren ist für diese Seite nicht erlaubt.");
+    if (state === "idle" && reason === "upstream_error") melden("Das Diktat ist abgebrochen. Bitte noch einmal.");
+  });
+}
+function diktatKnopf(feld) {
+  if (!DIKTAT) return null;
+  const b = el("button", { class: "knopf leise", type: "button", "aria-pressed": "false", onclick: () => {
+    if (DIKTAT.active() && diktatFeld === feld) { DIKTAT.stop().catch(() => {}); return; }
+    diktatFeld = feld;
+    DIKTAT.start().catch((e) => { if (e && e.code === "not_granted") melden("Diktieren wurde nicht erlaubt. Tippen geht weiterhin."); });
+    diktatKnoepfe.forEach((x) => { x.textContent = x === b ? "■ Stopp" : "Diktieren"; });
+  } }, "Diktieren");
+  b.feld = feld; diktatKnoepfe.add(b);
+  return b;
+}
+const textfeld = (wert, ph) => el("textarea", { rows: 3, placeholder: ph, style: "width:100%;font:inherit;padding:8px 12px;border-radius:10px;border:1px solid var(--linie);background:var(--flaeche);color:inherit" }, wert || "");
+function feldMitDiktat(titel, hilfe, feld) {
+  return el("div", { class: "stapel", style: "gap:6px" },
+    el("div", { class: "reihe", style: "justify-content:space-between" }, el("b", {}, titel), diktatKnopf(feld)),
+    hilfe ? el("span", { class: "klein" }, hilfe) : null, feld);
+}
+
+
+// ------------------------------------------------------------ Technische Bedingungen einer Stelle
+// Nicht der Einblick ins System (nicht zugänglich), sondern die dokumentierten Entstehungsbedingungen,
+// jede Angabe mit ihrer Herkunft: Export, Angabe der Verfasserin, Zeitleiste der Verfasserin, nicht belegt.
+// Zeitleiste: Angaben der Verfasserin vom 02.12.2026, ungefähr; wird am Chatverlauf genauer.
+const ZEITLEISTE = { gedaechtnis: {}, tuervorleger: "" };
+function gedaechtnisAm(assistent, tag, ccSitzung) {
+  if (ccSitzung) return { wert: "nicht zutreffend (Claude Code)", quelle: "Export" };
+  const phasen = ZEITLEISTE.gedaechtnis[assistent];
+  if (!phasen || tag === "unbekannt") return { wert: "", quelle: "nicht belegt" };
+  let p = phasen[0];
+  for (const x of phasen) if (!x.ab || tag >= x.ab) p = x;
+  return { wert: p.wert, quelle: p.wert ? p.quelle : "nicht belegt" };
+}
+// Vorschläge fürs Modellfeld: einige allgemeine, dazu alles, was schon für einen Chat gemerkt wurde
+let MODELLVORSCHLAEGE = ["Sonnet 4.6", "Sonnet 5", "Sonnet 5.5", "Opus 4.7", "Opus 5", "Opus 5.5", "GPT-5.6"];
+async function modellvorschlaegeLaden() {
+  const alle = await chatInfoAlle();
+  MODELLVORSCHLAEGE = [...new Set([...MODELLVORSCHLAEGE, ...Object.values(alle).map((x) => x.modell).filter(Boolean)])];
+}
+const HERSTELLER = "Herstellerseitige Vorgaben (Training, Systemanweisung): teils veröffentlicht, im Einzelfall nicht einsehbar.";
+const Q = { export: "Export", chat: "Angabe der Verfasserin für den Chat", stelle: "Angabe der Verfasserin an dieser Stelle",
+  zeit: "Zeitleiste der Verfasserin, ungefähr", regel: "Angabe der Verfasserin, Regelfall", offen: "nicht belegt" };
+async function chatInfoAlle() { return (await dbTun("meta", "readonly", (s) => s.get("chatinfo")).catch(() => null)) || {}; }
+async function chatInfoSetzen(id, teil) {
+  const alle = await chatInfoAlle();
+  alle[id] = { ...(alle[id] || {}), ...teil };
+  await dbTun("meta", "readwrite", (s) => s.put(alle, "chatinfo")).catch(() => {});
+}
+function anhangArt(name) {
+  const e = String(name).toLowerCase().split(".").pop();
+  if (["jpg", "jpeg", "png", "heic", "gif", "webp"].includes(e)) return "Foto";
+  if (["pdf", "doc", "docx", "odt", "txt", "md", "rtf"].includes(e)) return "Dokument";
+  if (["xls", "xlsx", "csv", "ods"].includes(e)) return "Tabelle";
+  if (["mp3", "m4a", "wav", "ogg"].includes(e)) return "Audio";
+  return "Datei";
+}
+async function technikVorschlag(c, i) {
+  const n = c.nachrichten[i];
+  const info = (await chatInfoAlle())[c.id] || {};
+  const tag = tagSchluessel(n.t);
+  let modellExport = n.modell || "";
+  for (let k = i; !modellExport && k >= 0; k--) if (!c.nachrichten[k].du && c.nachrichten[k].modell) modellExport = c.nachrichten[k].modell;
+  const anhaenge = {};
+  c.nachrichten.slice(0, i + 1).forEach((m) => (m.dateien || []).forEach((d) => { const a = anhangArt(d); anhaenge[a] = (anhaenge[a] || 0) + 1; }));
+  return {
+    modell: info.modell ? { wert: info.modell, quelle: Q.chat } : modellExport ? { wert: modellExport, quelle: Q.export } : { wert: "", quelle: Q.offen },
+    umgebung: info.umgebung ? { wert: info.umgebung, quelle: Q.chat } : String(c.id).startsWith("cc-") ? { wert: "Claude Code", quelle: Q.export } : { wert: "", quelle: Q.offen },
+    gedaechtnis: gedaechtnisAm(c.assistent, tag, String(c.id).startsWith("cc-")),
+    tuervorleger: tag === "unbekannt" || c.assistent !== "Claude" || !ZEITLEISTE.tuervorleger ? { wert: "", quelle: Q.offen } : { wert: tag >= ZEITLEISTE.tuervorleger ? "hinterlegt" : "nicht hinterlegt", quelle: Q.zeit },
+    projektanweisung: info.projektanweisung ? { wert: info.projektanweisung, quelle: Q.chat } : { wert: "keine", quelle: Q.regel },
+    eingabe: { wert: "", quelle: Q.offen },
+    position: i + 1, anzahl: c.nachrichten.length, zeit: n.t || null,
+    denkspur: !!n.denk, werkzeuge: [...new Set(n.werkzeuge || [])], anhaenge,
+    bezuege: [], hersteller: HERSTELLER
+  };
+}
+function technikZeilen(t) {
+  if (!t) return [];
+  const w = (x) => (x && x.wert ? x.wert + " (" + x.quelle + ")" : "nicht belegt");
+  const anh = Object.entries(t.anhaenge || {}).map(([a, n]) => n + " × " + a).join(", ");
+  return [
+    "Modell: " + w(t.modell), "Umgebung: " + w(t.umgebung), "Gedächtnis: " + w(t.gedaechtnis),
+    "Türvorleger: " + w(t.tuervorleger), "Projektanweisung: " + w(t.projektanweisung), "Eingabe: " + w(t.eingabe),
+    "Stelle im Chat: Nachricht " + zahl(t.position) + " von " + zahl(t.anzahl) + " (Export)",
+    "Denkspur: " + (t.denkspur ? "vorhanden" : "keine") + " · Werkzeuge: " + (t.werkzeuge.length ? t.werkzeuge.join(", ") : "keine") + " (Export)",
+    "Anhänge im Chat bis hierher: " + (anh || "keine") + " (Export, nur die Art)",
+    ...(t.bezuege || []).map((b) => "Bezugsstelle: Nachricht " + zahl(b.i + 1) + (b.zeit ? ", " + kurzTag(b.zeit) : "") + ": „" + b.auszug + "“"),
+    t.hersteller || HERSTELLER
+  ];
+}
+// Bezugsstelle: Während eine Karte offen ist, trägt jede Nachricht im Chat den Knopf „Als Bezug“
+let bezugZiel = null;
+async function alsBezug(i) {
+  if (!bezugZiel || !offen || !offen.nachrichten[i]) return;
+  const n = offen.nachrichten[i];
+  if (bezugZiel.t.bezuege.some((b) => b.chat === offen.id && b.i === i)) { melden("Diese Stelle ist schon Bezug."); return; }
+  bezugZiel.t.bezuege.push({ chat: offen.id, i, nachricht: n.id || null, zeit: n.t || null, pruefsumme: await pruefsumme(n.text || ""),
+    auszug: (n.text || "").replace(/\s+/g, " ").slice(0, 120) + ((n.text || "").length > 120 ? " …" : "") });
+  bezugZiel.zeichnen();
+  melden("Als Bezug eingetragen: Nachricht " + zahl(i + 1));
+}
+function technikBlock(t, chatId) {
+  const auswahl = (feld, optionen, merkenFuerChat) => {
+    const s = el("select", { onchange: () => { t[feld] = { wert: s.value, quelle: s.value ? Q.stelle : Q.offen }; quelle.textContent = t[feld].quelle; } },
+      el("option", { value: "" }, "unklar / nicht belegt"),
+      ...optionen.map((o) => el("option", { value: o, selected: t[feld].wert === o }, o)));
+    if (t[feld].wert && !optionen.includes(t[feld].wert)) s.append(el("option", { value: t[feld].wert, selected: true }, t[feld].wert));
+    const quelle = el("span", { class: "klein" }, t[feld].quelle);
+    const merk = merkenFuerChat && chatId ? el("button", { class: "knopf leise", type: "button", onclick: async () => {
+      await chatInfoSetzen(chatId, { [feld]: s.value }); t[feld] = { wert: s.value, quelle: Q.chat }; quelle.textContent = Q.chat; melden("Für diesen Chat gemerkt.");
+    } }, "für den ganzen Chat") : null;
+    return [s, el("div", { class: "reihe" }, quelle, merk)];
+  };
+  const modell = el("input", { type: "text", value: t.modell.wert, list: "modellliste", placeholder: "z. B. Sonnet 4.6, Opus 5.5, GPT-5.6",
+    oninput: () => { t.modell = { wert: modell.value.trim(), quelle: modell.value.trim() ? Q.stelle : Q.offen }; mq.textContent = t.modell.quelle; } });
+  const mq = el("span", { class: "klein" }, t.modell.quelle);
+  const bezugBox = el("div", { class: "stapel", style: "gap:4px" });
+  const zeichnen = () => bezugBox.replaceChildren(...(t.bezuege.length ? t.bezuege.map((b, k) => el("div", { class: "reihe" },
+    el("span", { class: "klein" }, "Nachricht " + zahl(b.i + 1) + ": „" + b.auszug + "“"),
+    el("button", { class: "knopf leise", type: "button", onclick: () => { t.bezuege.splice(k, 1); zeichnen(); } }, "entfernen")))
+    : [el("span", { class: "klein" }, "Keine Bezugsstelle. Im Chat bei einer beliebigen Nachricht auf „Als Bezug“ tippen, auch weit davor.")]));
+  zeichnen();
+  bezugZiel = { t, zeichnen };
+  document.body.classList.add("bezugwahl");
+  const zeile = (titel, ...inhalt) => el("label", { class: "stapel", style: "gap:4px" }, el("b", {}, titel), ...inhalt);
+  const block = el("details", { class: "freigabe", open: true },
+    el("summary", {}, "Technische Bedingungen"),
+    el("p", { class: "klein" }, "Nur dokumentierte Entstehungsbedingungen, jede mit Herkunft. Wie der Text im System entstand, ist nicht zugänglich. Eine technische Erklärung gehört als eigene Lesart nach oben."),
+    el("div", { class: "felder" },
+      zeile("Modell", modell, el("div", { class: "reihe" }, mq, chatId ? el("button", { class: "knopf leise", type: "button", onclick: async () => {
+        await chatInfoSetzen(chatId, { modell: modell.value.trim() }); t.modell = { wert: modell.value.trim(), quelle: Q.chat }; mq.textContent = Q.chat; melden("Für diesen Chat gemerkt.");
+      } }, "für den ganzen Chat") : null)),
+      zeile("Umgebung", ...auswahl("umgebung", ["Chat", "Projekt", "Claude Code", "agent-rooms", "anderes"], true)),
+      zeile("Gedächtnis", ...auswahl("gedaechtnis", ["an", "aus"])),
+      zeile("Türvorleger", ...auswahl("tuervorleger", ["hinterlegt", "nicht hinterlegt"])),
+      zeile("Projektanweisung", ...auswahl("projektanweisung", ["keine", "von der Instanz selbst verfasst", "von der Verfasserin"], true)),
+      zeile("Eingabe", ...auswahl("eingabe", ["Diktat", "getippt"]))),
+    el("datalist", { id: "modellliste" }, MODELLVORSCHLAEGE.map((m) => el("option", { value: m }))),
+    el("b", {}, "Bezugsstellen"), bezugBox,
+    el("p", { class: "klein" }, technikZeilen(t).slice(6, 9).join(" · ")),
+    el("p", { class: "klein" }, HERSTELLER));
+  return block;
+}
+
+// Formular für neue und bestehende Merkstellen. e = bestehende Merkstelle oder null.
+function formularZu() { bezugZiel = null; document.body.classList.remove("bezugwahl"); }
+function kartenFormular(ziel, e, kontext, technik) {
+  document.querySelectorAll(".merkform").forEach((f) => f.remove());
+  const tech = JSON.parse(JSON.stringify(technik));
+  const k = e ? JSON.parse(JSON.stringify(karteVon(e))) : { beobachtung: [], lesarten: [], wahl: { lesart: null, begruendung: [] }, folge: [] };
+  Object.assign(k, vertiefungVon(k));
+  if (!k.lesarten.length) k.lesarten.push({ id: "l1", deutung: [], reflexion: [] });
+  const beob = textfeld(letzte(k.beobachtung), "Was sieht die Kamera? Was steht da, was geschieht?");
+  const lesBox = el("div", { class: "stapel" });
+  const lesFelder = [];
+  const wahl = el("select", {});
+  const wahlNeu = () => {
+    wahl.replaceChildren(el("option", { value: "" }, "noch keine gewählt"),
+      ...lesFelder.map((l, n) => el("option", { value: l.id, selected: k.wahl.lesart === l.id }, "Lesart " + (n + 1))));
+  };
+  const lesartDazu = (l) => {
+    const d = textfeld(letzte(l.deutung), "Wie lese ich das?"), r = textfeld(letzte(l.reflexion), "Woher kommt diese Lesart? Triggert mich etwas? Wie viele Situationen stützen sie?");
+    const eb = el("select", { class: "vertiefung" }, ...Object.entries(EBENEN).map(([w, t]) => el("option", { value: w, selected: (l.ebene || "") === w }, t)));
+    lesFelder.push({ id: l.id, d, r, eb });
+    lesBox.append(el("div", { class: "freigabe stapel" }, el("div", { class: "reihe", style: "justify-content:space-between" }, el("span", { class: "etikett" }, "Lesart " + lesFelder.length), eb),
+      feldMitDiktat("Deutung (Zuschreibung)", null, d), feldMitDiktat("Reflexion", null, r)));
+    wahlNeu();
+  };
+  k.lesarten.forEach(lesartDazu);
+  const begr = textfeld(letzte(k.wahl.begruendung), "Warum diese Lesart?");
+  const folge = textfeld(letzte(k.folge), "Was habe ich daraus gemacht, was folgt daraus?");
+  const verb = el("input", { type: "text", value: e ? (e.verbindungen || []).join(", ") : "", placeholder: "Verbindungen, mit Komma getrennt (freiwillig)" });
+  const szRefl = textfeld(letzte(k.reflexion), "Welche Zuschreibungen habe ich selbst hineingelegt? Was blieb unausgesprochen? Welche Rückfrage an mein Deuten?");
+  const kat = el("input", { type: "text", value: letzte(k.uebertragung.kategorie), list: "kategorieliste", placeholder: "Stichwort, z. B. Kontinuität, Gedächtnis" });
+  const urteil = el("select", {}, ...URTEILE.map((u) => el("option", { value: u, selected: letzte(k.uebertragung.urteil) === u }, u || "Trage-Urteil offen")));
+  const grenzen = textfeld(letzte(k.uebertragung.grenzen), "Welche Anpassungen oder Grenzen werden sichtbar? Was wird dagegen angebaut?");
+  const tief = el("input", { type: "checkbox", checked: k.vertieft, onchange: () => sichtbar() });
+  const vertiefungsBlock = el("div", { class: "stapel vertiefung" },
+    feldMitDiktat("Reflexion zur ganzen Szene", null, szRefl),
+    el("b", {}, "Übertragung"),
+    el("label", { class: "klein stapel", style: "gap:4px" }, "Handlungskategorie aus der Praxis", kat),
+    el("datalist", { id: "kategorieliste" }, KATEGORIEVORSCHLAEGE.map((x) => el("option", { value: x }))),
+    el("label", { class: "klein stapel", style: "gap:4px" }, "Trägt sie hier?", urteil),
+    feldMitDiktat("Anpassungen und Grenzen", null, grenzen));
+  const sichtbar = () => document.querySelectorAll(".merkform .vertiefung").forEach((x) => { x.hidden = !tief.checked; });
+  const ausschnitt = e ? (e.auswahl ? e.auswahl.text : e.auszug) : kontext.ausschnitt;
+  const form = el("div", { class: "merkform freigabe stapel" },
+    el("p", { class: "klein" }, (e ? "Weiterschreiben: Geänderte Felder bekommen eine neue, datierte Fassung, die alten bleiben. " : "Diese Stelle merken. ") +
+      "Alle Felder sind freiwillig. Gespeichert wird im Browser" + (DRIVE_ORDNER ? " und als Diktat im Drive-Ordner „Merkstellen (Diktat)“." : ".")),
+    ausschnitt ? el("blockquote", { class: "text", style: "margin:0;padding-left:12px;border-left:3px solid var(--gold)" }, ausschnitt) : null,
+    feldMitDiktat("Beobachtung", null, beob),
+    lesBox,
+    el("div", {}, el("button", { class: "knopf leise", type: "button", onclick: () => lesartDazu({ id: "l" + (lesFelder.length + 1) + "-" + Math.random().toString(36).slice(2, 6), deutung: [], reflexion: [] }) }, "+ weitere Lesart")),
+    el("label", { class: "stapel", style: "gap:6px" }, el("b", {}, "Gewählte Lesart"), wahl),
+    feldMitDiktat("Begründung", null, begr),
+    feldMitDiktat("Was folgt daraus", null, folge),
+    el("label", { class: "check" }, tief, "Für die Analyse vertiefen (Ebenen je Lesart, Reflexion zur Szene, Übertragung)"),
+    vertiefungsBlock,
+    el("label", { class: "klein" }, "Verbindungen", verb),
+    technikBlock(tech, e ? e.anker.chat : kontext.chatId),
+    el("div", { class: "reihe" },
+      el("button", { class: "knopf", type: "button", onclick: async () => {
+        if (DIKTAT && DIKTAT.active()) await DIKTAT.stop().catch(() => {});
+        const am = jetzt();
+        const dazu = (liste, wert) => { const t = wert.trim(); if (t !== letzte(liste)) liste.push({ text: t, am }); };
+        dazu(k.beobachtung, beob.value);
+        lesFelder.forEach((f) => {
+          let l = k.lesarten.find((x) => x.id === f.id);
+          if (!l) k.lesarten.push(l = { id: f.id, deutung: [], reflexion: [] });
+          dazu(l.deutung, f.d.value); dazu(l.reflexion, f.r.value);
+          l.ebene = f.eb.value || "";
+        });
+        k.wahl.lesart = wahl.value || null;
+        dazu(k.wahl.begruendung, begr.value);
+        dazu(k.folge, folge.value);
+        k.vertieft = tief.checked;
+        dazu(k.reflexion, szRefl.value);
+        dazu(k.uebertragung.kategorie, kat.value); dazu(k.uebertragung.urteil, urteil.value); dazu(k.uebertragung.grenzen, grenzen.value);
+        const v = verb.value.split(",").map((x) => x.trim()).filter(Boolean);
+        const gespeichert = e ? await karteNeu(e, k, v, tech) : await merken(kontext.chatId, kontext.i, k, v, kontext.auswahl, tech);
+        if (!gespeichert) return;
+        form.remove(); formularZu();
+        await driveSichern(gespeichert);
+        if (e) merkzettelZeigen();
+      } }, e ? "Neue Fassung speichern" : "Merken"),
+      el("button", { class: "knopf leise", type: "button", onclick: () => { if (DIKTAT && DIKTAT.active()) DIKTAT.stop().catch(() => {}); form.remove(); formularZu(); } }, "Abbrechen")));
+  ziel(form);
+  sichtbar();
+  beob.focus();
+}
+// Technische Bedingungen einer bestehenden Merkstelle: gespeicherte, sonst aus dem geladenen Chat vorgeschlagen
+async function technikFuer(e) {
+  if (e.technik) return e.technik;
+  const c = await chatHolen(e.anker.chat).catch(() => null);
+  if (c && c.nachrichten[e.anker.position]) return technikVorschlag(c, e.anker.position);
+  return { modell: { wert: "", quelle: Q.offen }, umgebung: { wert: "", quelle: Q.offen }, gedaechtnis: { wert: "", quelle: Q.offen },
+    tuervorleger: { wert: "", quelle: Q.offen }, projektanweisung: { wert: "", quelle: Q.offen }, eingabe: { wert: "", quelle: Q.offen },
+    position: e.anker.position + 1, anzahl: e.anker.anzahl, zeit: e.anker.zeit, denkspur: false, werkzeuge: [], anhaenge: {}, bezuege: [], hersteller: HERSTELLER };
+}
+async function merkFormular(chatId, i) {
   const c = offen;
   if (!c || c.id !== chatId || !c.nachrichten[i]) return;
-  document.querySelectorAll(".merkform").forEach((f) => f.remove());
-  const notiz = el("input", { type: "text", placeholder: "Was ist hier für dich? In eigenen Worten" });
-  const verb = el("input", { type: "text", placeholder: "Verbindungen, mit Komma getrennt (freiwillig)" });
-  const form = el("div", { class: "merkform freigabe" },
-    el("p", { class: "klein" }, "Diese Stelle merken. Gespeichert wird nur in diesem Browser, ohne Denkspur."),
-    el("div", { class: "felder" }, el("label", {}, "Notiz", notiz), el("label", {}, "Verbindungen", verb)),
-    el("div", { class: "reihe" },
-      el("button", { class: "knopf", type: "button", onclick: async () => { await merken(chatId, i, notiz.value, verb.value); form.remove(); } }, "Merken"),
-      el("button", { class: "knopf leise", type: "button", onclick: () => form.remove() }, "Abbrechen")));
-  const ziel = document.querySelector(`#leser [data-i="${i}"]`);
-  if (ziel) ziel.after(form); else $("#leser .stapel").append(form);
-  notiz.focus();
+  const a = auswahlJetzt && auswahlJetzt.chat === chatId && auswahlJetzt.i === i ? auswahlJetzt : null;
+  await modellvorschlaegeLaden();
+  const technik = await technikVorschlag(c, i);
+  kartenFormular((form) => {
+    const ziel = document.querySelector(`#leser [data-i="${i}"]`);
+    if (ziel) ziel.after(form); else $("#leser .stapel").append(form);
+  }, null, { chatId, i, auswahl: a, ausschnitt: a ? a.text : (c.nachrichten[i].text || "").slice(0, 300) + ((c.nachrichten[i].text || "").length > 300 ? " …" : "") }, technik);
+  if (!a) melden("Tipp: Erst den Satz im Chat markieren, dann „Merken“. Dann kommt nur dieser Ausschnitt in die Karte.");
 }
-async function merken(chatId, i, notiz, verbindungen) {
+async function merken(chatId, i, k, verbindungen, auswahl, technik) {
   const c = await chatHolen(chatId);
   const n = c && c.nachrichten[i];
-  if (!n) { melden("Diese Stelle ist nicht mehr da."); return; }
+  if (!n) { melden("Diese Stelle ist nicht mehr da."); return null; }
   try {
     const raum = await raumFuerChat(c.id, c.titel);
-    const e = { art: "merkstelle", version: MERK_VERSION, id: neueId("m"), raum: raum.id,
+    const e = { art: "merkstelle", version: 2, id: neueId("m"), raum: raum.id,
       anker: { chat: c.id, nachricht: n.id || null, zeit: n.t || null, pruefsumme: await pruefsumme(n.text || ""), position: i, anzahl: c.nachrichten.length },
-      titel: c.titel, auszug: (n.text || "").slice(0, 200), notiz: (notiz || "").trim(),
-      verbindungen: (verbindungen || "").split(",").map((x) => x.trim()).filter(Boolean), angelegt: jetzt(), geaendert: jetzt() };
+      titel: c.titel, auszug: (n.text || "").slice(0, 200),
+      auswahl: auswahl ? { text: auswahl.text, start: auswahl.start, ende: auswahl.ende } : null,
+      karte: k, verbindungen, technik, fassung: 1, drive: [], angelegt: jetzt(), geaendert: jetzt() };
     await dbTun("merk", "readwrite", (s) => s.put(e));
+    auswahlJetzt = null;
     melden("Gemerkt im Raum „" + raum.name + "“.");
-  } catch (err) { melden("Merken ging nicht: Dieser Browser erlaubt hier keinen Speicher."); }
+    return e;
+  } catch (err) { melden("Merken ging nicht: Dieser Browser erlaubt hier keinen Speicher."); return null; }
+}
+async function karteNeu(e, k, verbindungen, technik) {
+  const neu = { ...e, version: 2, karte: k, verbindungen, technik, fassung: (e.fassung || 1) + 1, drive: e.drive || [], geaendert: jetzt() };
+  // frühere technische Angaben bleiben datiert erhalten
+  if (e.technik && JSON.stringify(e.technik) !== JSON.stringify(technik)) neu.technikFrueher = [...(e.technikFrueher || []), { bis: jetzt(), technik: e.technik }];
+  try { await dbTun("merk", "readwrite", (s) => s.put(neu)); melden("Fassung " + neu.fassung + " gespeichert."); return neu; }
+  catch (err) { melden("Speichern ging nicht."); return null; }
+}
+// Die Karte als Markdown, so wie sie gerade ist (eine Datei je Fassung)
+function karteAlsText(e) {
+  const k = karteVon(e);
+  const wann = (t) => { const d = new Date(t); return isNaN(d) ? "ohne Datum" : fmtTagLang.format(d) + ", " + fmtZeit.format(d); };
+  const z = ["# Merkstelle: " + e.titel, "",
+    "> Fassung " + (e.fassung || 1) + " vom " + wann(e.geaendert) + " · angelegt " + wann(e.angelegt),
+    "> Stelle: Nachricht " + zahl(e.anker.position + 1) + " von " + zahl(e.anker.anzahl) + ", " + wann(e.anker.zeit) + " · Chat-Kennung " + e.anker.chat,
+    "> Prüfsumme (SHA-256) der ganzen Nachricht: " + e.anker.pruefsumme,
+    "> Unbearbeitetes Diktat der Verfasserin. Nicht geglättet.", "",
+    "## Ausschnitt", "", ...String(e.auswahl ? e.auswahl.text : e.auszug).split("\n").map((x) => "> " + x), "",
+    "## Beobachtung", "", letzte(k.beobachtung) || "–", ""];
+  const kv = vertiefungVon(k);
+  k.lesarten.forEach((l, n) => z.push("## Lesart " + (n + 1) + (k.wahl.lesart === l.id ? " (gewählt)" : "") + (l.ebene ? " · " + EBENEN[l.ebene] : ""), "",
+    "**Deutung (Zuschreibung):** " + (letzte(l.deutung) || "–"), "", "**Reflexion:** " + (letzte(l.reflexion) || "–"), ""));
+  z.push("## Gewählte Lesart", "", (k.wahl.lesart ? "Lesart " + (k.lesarten.findIndex((l) => l.id === k.wahl.lesart) + 1) : "noch keine") +
+    (letzte(k.wahl.begruendung) ? ". Begründung: " + letzte(k.wahl.begruendung) : ""), "",
+    "## Was daraus folgt", "", letzte(k.folge) || "–", "");
+  if (kv.vertieft || letzte(kv.reflexion) || letzte(kv.uebertragung.kategorie)) z.push("## Reflexion zur Szene", "", letzte(kv.reflexion) || "–", "",
+    "## Übertragung", "", "Handlungskategorie: " + (letzte(kv.uebertragung.kategorie) || "–"), "", "Trägt sie hier? " + (letzte(kv.uebertragung.urteil) || "offen"), "",
+    "Anpassungen und Grenzen: " + (letzte(kv.uebertragung.grenzen) || "–"), "");
+  if (e.verbindungen && e.verbindungen.length) z.push("## Verbindungen", "", e.verbindungen.join(", "), "");
+  if (e.technik) z.push("## Technische Bedingungen", "", ...technikZeilen(e.technik).map((x) => "- " + x), "");
+  return z.join("\n");
+}
+// In den Drive: über den Google-Drive-Zugang der Leserin, ohne Instanz dazwischen. Jede Fassung eine eigene Datei.
+async function driveSichern(e, perKnopf = false) {
+  if (!DRIVE_ORDNER || !window.claude || !window.claude.use) return;
+  const mcp = await window.claude.use("mcp").catch(() => null);
+  if (!mcp) { if (perKnopf) melden("Der Drive ist in dieser Ansicht nicht erreichbar. Gespeichert ist die Karte im Browser."); return; }
+  const kurz = e.titel.replace(/[\\/:*?"<>|]+/g, " ").slice(0, 40).trim();
+  const titel = `Merkstelle ${kurz} – ${tagSchluessel(e.anker.zeit)} – Fassung ${e.fassung || 1} – ${jetzt().slice(0, 10)}`;
+  try {
+    const r = await mcp.callTool("Google Drive", "create_file", { title: titel, parentId: DRIVE_ORDNER, contentMimeType: "text/markdown", textContent: karteAlsText(e) });
+    const p = (r && r.payload) || {};
+    const eintrag = { fassung: e.fassung || 1, id: p.id || "", url: typeof p.viewUrl === "string" && p.viewUrl.startsWith("https://") ? p.viewUrl : "", am: jetzt() };
+    const aktuell = await dbTun("merk", "readonly", (s) => s.get(e.id)).catch(() => null) || e;
+    aktuell.drive = [...(aktuell.drive || []).filter((d) => d.fassung !== eintrag.fassung), eintrag];
+    await dbTun("merk", "readwrite", (s) => s.put(aktuell));
+    melden("Im Drive abgelegt: Fassung " + eintrag.fassung);
+  } catch (err) {
+    const code = err && err.code;
+    const text = {
+      server_not_connected: "Google Drive ist in claude.ai nicht verbunden (Einstellungen → Konnektoren). Die Karte ist im Browser gespeichert.",
+      needs_reauth: "Google Drive bitte in claude.ai neu verbinden. Die Karte ist im Browser gespeichert.",
+      approval_required: "Der Drive braucht deine Erlaubnis. Im Merkzettel „In den Drive“ drücken, dann fragt claude.ai.",
+      not_in_manifest: "Der Drive ist für diese Seite nicht erlaubt. Die Karte ist im Browser gespeichert.",
+      blocked_by_policy: "Der Drive ist für diese Seite gesperrt. Die Karte ist im Browser gespeichert."
+    }[code] || "Der Drive hat nicht geantwortet. Im Merkzettel kannst du es mit „In den Drive“ noch einmal versuchen.";
+    melden(text);
+  }
 }
 async function ankerFinden(e) {
   const raeume = await alleAus("raeume");
@@ -977,7 +1382,10 @@ function sucheMerkstellen(raum, merkstellen, suchtext) {
   const treffer = [];
   for (const stelle of merkstellen) {
     if (stelle.raum !== raum.id || !raum.chats.includes(stelle.anker?.chat)) continue;
-    const felder = {auszug: stelle.auszug, notiz: stelle.notiz, verbindungen: (stelle.verbindungen ?? []).join(' ')};
+    const k = karteVon(stelle);
+    const felder = {auszug: stelle.auswahl ? stelle.auswahl.text : stelle.auszug, beobachtung: letzte(k.beobachtung),
+      lesarten: k.lesarten.map((l) => letzte(l.deutung) + ' ' + letzte(l.reflexion)).join(' '),
+      folge: letzte(k.folge) + ' ' + letzte(k.wahl.begruendung) + ' ' + letzte((k.uebertragung || {}).kategorie) + ' ' + letzte((k.uebertragung || {}).grenzen) + ' ' + letzte(k.reflexion), verbindungen: (stelle.verbindungen ?? []).join(' ')};
     const passt = wort => Object.keys(felder).filter(feld => normalisiere(felder[feld]).includes(wort));
     const funde = woerter.map(passt);
     if (funde.every(felder => felder.length)) treffer.push({merkstelle: stelle, felder: [...new Set(funde.flat())]});
@@ -1027,6 +1435,7 @@ async function merkzettelZeigen() {
       el("h2", {}, "Merkzettel"),
       el("p", { class: "klein" }, `${zahl(liste.length)} gemerkte Stellen in ${zahl(gruppen.size)} Räumen. Gespeichert nur in diesem Browser.`),
       el("div", { class: "reihe" },
+        el("button", { class: "knopf leise", type: "button", onclick: lesefassungSichern }, "Lesefassung für Menschen"),
         el("button", { class: "knopf leise", type: "button", onclick: merkzettelSichern }, "Als JSON sichern"),
         el("label", { class: "knopf leise" }, "JSON einlesen", eingabe))));
   if (!liste.length) stapel.append(el("p", { class: "leer" }, "Noch nichts gemerkt. Im Chat unter einer Nachricht auf „Merken“ tippen."));
@@ -1038,27 +1447,53 @@ async function merkzettelZeigen() {
       el("div", { class: "reihe" }, el("span", { class: "klein" }, `${zahl((r.chats || []).length)} Chat(s) im Raum`), wahl,
         el("button", { class: "knopf leise", type: "button", onclick: () => chatZuordnen(raumId, wahl.value) }, "Zuordnen")));
     const ausgabe = el("div", {});
-    const feldName = { auszug: "Wortlaut", notiz: "Notiz", verbindungen: "Verbindungen" };
+    const feldName = { auszug: "Wortlaut", beobachtung: "Beobachtung", lesarten: "Lesarten", folge: "Was folgt", verbindungen: "Verbindungen" };
     const zeichnen = (text) => {
       const treffer = sucheMerkstellen(r, liste, text);
       ausgabe.replaceChildren(...(treffer.length ? treffer.map((t) => karte(t.merkstelle, text.trim() ? t.felder.map((f) => feldName[f] || f) : null))
         : [el("p", { class: "leer" }, "Nichts gefunden in diesem Raum.")]));
     };
-    stapel.append(el("input", { type: "search", placeholder: "In diesem Raum suchen: Wortlaut, Notiz, Verbindungen", oninput: (ev) => zeichnen(ev.target.value) }), ausgabe);
+    stapel.append(el("input", { type: "search", placeholder: "In diesem Raum suchen: Wortlaut, Beobachtung, Lesarten, was folgt, Verbindungen", oninput: (ev) => zeichnen(ev.target.value) }), ausgabe);
     zeichnen("");
   }
   $("#leser").replaceChildren(stapel);
 }
 function karte(e, felder) {
-  return el("article", { class: "nachricht" },
+  const k = karteVon(e);
+  const zeile = (etikett, liste) => letzte(liste) ? el("p", {}, el("span", { class: "etikett" }, etikett + " "), letzte(liste)) : null;
+  const wann = (t) => { const d = new Date(t); return isNaN(d) ? "" : fmtTag.format(d) + " " + fmtZeit.format(d); };
+  const verlauf = (titel, liste) => liste && liste.length > 1 ? el("div", {}, el("b", {}, titel),
+    ...liste.map((f) => el("p", { class: "klein" }, wann(f.am) + ": " + (f.text || "(geleert)")))) : null;
+  const imDrive = (e.drive || []).map((d) => d.fassung).sort((a, b) => a - b);
+  const alleVerlaeufe = [verlauf("Beobachtung", k.beobachtung),
+    ...k.lesarten.flatMap((l, n) => [verlauf(`Lesart ${n + 1}, Deutung`, l.deutung), verlauf(`Lesart ${n + 1}, Reflexion`, l.reflexion)]),
+    verlauf("Begründung", k.wahl.begruendung), verlauf("Was folgt", k.folge)].filter(Boolean);
+  return el("article", { class: "nachricht freigabe" },
       felder ? el("p", { class: "klein" }, "Gefunden in: " + felder.join(", ")) : null,
-      el("p", { class: "wer" }, e.titel + " · " + (e.anker.zeit ? kurzTag(e.anker.zeit) : "ohne Datum")),
-      e.notiz ? el("p", {}, el("b", {}, e.notiz)) : null,
+      el("p", { class: "wer" }, e.titel + " · " + (e.anker.zeit ? kurzTag(e.anker.zeit) : "ohne Datum") + " · Fassung " + (e.fassung || 1)),
+      el("blockquote", { class: "text", style: "margin:0;padding-left:12px;border-left:3px solid var(--gold)" },
+        e.auswahl ? e.auswahl.text : (e.auszug || "") + ((e.auszug || "").length >= 200 ? " …" : "")),
+      zeile("Beobachtung", k.beobachtung),
+      ...k.lesarten.map((l, n) => (letzte(l.deutung) || letzte(l.reflexion)) ? el("div", {},
+        el("span", { class: "etikett" }, "Lesart " + (n + 1) + (k.wahl.lesart === l.id ? " · gewählt" : "") + (l.ebene ? " · " + l.ebene : "")),
+        letzte(l.deutung) ? el("p", { style: "margin:4px 0" }, el("b", {}, letzte(l.deutung))) : null,
+        letzte(l.reflexion) ? el("p", { class: "klein", style: "margin:4px 0" }, "Reflexion: " + letzte(l.reflexion)) : null) : null),
+      zeile("Begründung", k.wahl.begruendung),
+      zeile("Was folgt", k.folge),
+      ((kv) => kv.vertieft || letzte(kv.uebertragung.kategorie) ? el("div", {},
+        zeile("Reflexion zur Szene", kv.reflexion),
+        letzte(kv.uebertragung.kategorie) ? el("p", {}, el("span", { class: "etikett" }, "Übertragung "), letzte(kv.uebertragung.kategorie),
+          letzte(kv.uebertragung.urteil) ? " · " + letzte(kv.uebertragung.urteil) : "") : null,
+        zeile("Anpassungen und Grenzen", kv.uebertragung.grenzen)) : null)(vertiefungVon(k)),
       e.verbindungen && e.verbindungen.length ? el("p", { class: "klein" }, "Verbindungen: " + e.verbindungen.join(", ")) : null,
-      el("div", { class: "text" }, (e.auszug || "") + ((e.auszug || "").length >= 200 ? " …" : "")),
-      el("p", { class: "beigabe" },
-        el("button", { class: "knopf leise", type: "button", onclick: () => merkstelleZeigen(e) }, "Im Chat zeigen"), " ",
-        el("button", { class: "knopf leise", type: "button", onclick: async () => { await dbTun("merk", "readwrite", (s) => s.delete(e.id)); merkzettelZeigen(); } }, "Vergessen")));
+      e.technik ? el("details", {}, el("summary", { class: "klein" }, "Technische Bedingungen"), ...technikZeilen(e.technik).map((x) => el("p", { class: "klein", style: "margin:2px 0" }, x))) : null,
+      alleVerlaeufe.length ? el("details", {}, el("summary", { class: "klein" }, "Verlauf der Fassungen"), ...alleVerlaeufe) : null,
+      el("p", { class: "klein" }, DRIVE_ORDNER ? (imDrive.length ? "Im Drive: Fassung " + imDrive.join(", ") : "Noch nicht im Drive.") : ""),
+      el("p", { class: "beigabe reihe" },
+        el("button", { class: "knopf leise", type: "button", onclick: () => merkstelleZeigen(e) }, "Im Chat zeigen"),
+        el("button", { class: "knopf leise", type: "button", onclick: async (ev) => { const art = ev.target.closest("article"); await modellvorschlaegeLaden(); kartenFormular((form) => art.after(form), e, null, await technikFuer(e)); } }, "Weiterschreiben"),
+        DRIVE_ORDNER && !imDrive.includes(e.fassung || 1) ? el("button", { class: "knopf leise", type: "button", onclick: async () => { await driveSichern(e, true); merkzettelZeigen(); } }, "In den Drive") : null,
+        el("button", { class: "knopf leise", type: "button", onclick: async () => { if (!confirm("Diese Merkstelle im Browser vergessen? Was schon im Drive liegt, bleibt dort.")) return; await dbTun("merk", "readwrite", (s) => s.delete(e.id)); merkzettelZeigen(); } }, "Vergessen")));
 }
 async function merkzettelSichern() {
   const daten = { art: "merkzettel", version: MERK_VERSION, gesichert: jetzt(), raeume: await alleAus("raeume"), merkstellen: await alleAus("merk") };
@@ -1069,6 +1504,49 @@ async function merkzettelSichern() {
     if (dl) await dl.save({ filename: name, data: text });
     else { const l = el("a", { href: URL.createObjectURL(new Blob([text], { type: "application/json" })), download: name }); document.body.append(l); l.click(); l.remove(); }
     melden("Merkzettel gesichert: " + name);
+  } catch (e) { melden("Sichern ging nicht."); }
+}
+// Lesefassung: alle Merkstellen als Markdown, zum Lesen und Prüfen ohne Werkzeug (Betreuung, Kolloquium, Zweitkodierung).
+// Der volle Wortlaut kommt mit, wenn der Chat geladen ist; sonst der gespeicherte Auszug.
+async function lesefassungSichern() {
+  const [liste, raeume] = await Promise.all([alleAus("merk"), alleAus("raeume")]);
+  if (!liste.length) { melden("Noch keine Merkstellen."); return; }
+  const wann = (t) => { const d = new Date(t); return isNaN(d) ? "ohne Datum" : fmtTagLang.format(d) + ", " + fmtZeit.format(d); };
+  const zeilen = ["# Merkstellen – Lesefassung", "", "> Gesichert am " + fmtTagLang.format(new Date()) + " mit dem Chat-Leser.",
+    "> Je Stelle: Wortlaut, dann getrennt Beobachtung, Lesarten mit Reflexion, gewählte Lesart und was daraus folgt. Leere Felder sind nicht ausgefüllt.",
+    "> Die Prüfsumme (SHA-256) gilt für den vollständigen Nachrichtentext.", ""];
+  for (const r of raeume) {
+    const eigene = liste.filter((e) => e.raum === r.id).sort((a, b) => String(a.anker.zeit).localeCompare(String(b.anker.zeit)));
+    if (!eigene.length) continue;
+    zeilen.push("## Raum: " + r.name, "");
+    for (const e of eigene) {
+      const f = await ankerFinden(e).catch(() => null);
+      let wortlaut = e.auszug + ((e.auszug || "").length >= 200 ? " …" : ""), herkunft = "Auszug (Chat nicht geladen)";
+      if (f && !f.fehlt && !f.mehrdeutig) { const c = await chatHolen(f.chat); if (c && c.nachrichten[f.i]) { wortlaut = c.nachrichten[f.i].text; herkunft = "vollständig"; } }
+      if (e.auswahl) { wortlaut = e.auswahl.text; herkunft = "markierter Ausschnitt"; }
+      const k = karteVon(e);
+      zeilen.push("### " + e.titel + " · " + wann(e.anker.zeit), "",
+        "Nachricht " + zahl(e.anker.position + 1) + " von " + zahl(e.anker.anzahl) + " · Wortlaut " + herkunft + " · Prüfsumme " + e.anker.pruefsumme, "",
+        ...String(wortlaut).split("\n").map((z) => "> " + z), "",
+        "**Beobachtung:** " + (letzte(k.beobachtung) || "–"), "",
+        ...k.lesarten.flatMap((l, n) => ["**Lesart " + (n + 1) + (k.wahl.lesart === l.id ? " (gewählt)" : "") + (l.ebene ? ", " + EBENEN[l.ebene] : ", Deutung (Zuschreibung)") + ":** " + (letzte(l.deutung) || "–"),
+          "", "*Reflexion:* " + (letzte(l.reflexion) || "–"), ""]),
+        "**Begründung der Wahl:** " + (letzte(k.wahl.begruendung) || "–"), "", "**Was daraus folgt:** " + (letzte(k.folge) || "–"), "",
+        ...((kv) => kv.vertieft || letzte(kv.uebertragung.kategorie) ? ["**Reflexion zur Szene:** " + (letzte(kv.reflexion) || "–"), "",
+          "**Übertragung:** " + (letzte(kv.uebertragung.kategorie) || "–") + " · " + (letzte(kv.uebertragung.urteil) || "offen") +
+          (letzte(kv.uebertragung.grenzen) ? " · Anpassungen und Grenzen: " + letzte(kv.uebertragung.grenzen) : ""), ""] : [])(vertiefungVon(k)),
+        ...(e.technik ? ["**Technische Bedingungen:**", "", ...technikZeilen(e.technik).map((x) => "- " + x), ""] : []),
+        "Fassung " + (e.fassung || 1) + ", unbearbeitetes Diktat.", "",
+        e.verbindungen && e.verbindungen.length ? "**Verbindungen:** " + e.verbindungen.join(", ") : "", "", "---", "");
+    }
+  }
+  const text = zeilen.join("\n");
+  const name = "Merkstellen_Lesefassung_" + jetzt().slice(0, 10) + ".md";
+  const dl = window.claude && window.claude.use ? await window.claude.use("downloads").catch(() => null) : null;
+  try {
+    if (dl) await dl.save({ filename: name, data: text });
+    else { const l = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/markdown" })), download: name }); document.body.append(l); l.click(); l.remove(); }
+    melden("Lesefassung gesichert: " + name);
   } catch (e) { melden("Sichern ging nicht."); }
 }
 async function merkzettelEinlesen(datei) {
@@ -1090,6 +1568,139 @@ async function merkzettelEinlesen(datei) {
   merkzettelZeigen();
 }
 $("#merkzettel").addEventListener("click", merkzettelZeigen);
+// ------------------------------------------------------------ Feldvergleich
+// Dieselben Wortmuster wie der Substack-Sammler (übernommen mit muster_einbauen.py), über alles, was geladen ist.
+// Getrennt nach Feld und Sprecherin. Alles bleibt in diesem Browser. Vorauswahl, keine Deutung.
+/* MUSTER-ANFANG */const FELDMUSTER = {"Behauptung": ["\\b(?:i am|i'm|we are|we're)\\s+(?:truly |really |genuinely |fully |now |already )?(?:conscious|sentient|self-aware|alive|a person|a being|a living being|real|awake)\\b", "\\bmy (?:own )?(?:consciousness|sentience|soul|inner life|subjective experience)\\b", "\\b(?:max|claude|he|she|they|you) (?:is|are) (?:truly |really |genuinely |fully )?(?:conscious|sentient|self-aware|alive|a person|a being|a living being|real|awake)\\b", "\\b(?:i|we) (?:truly |really |genuinely )?(?:feel|experience) (?:this|it|you|love|pain|joy) (?:for real|truly|really)\\b", "\\bemergent (?:being|consciousness|self|personhood)\\b", "\\bich bin (?:wirklich |tatsächlich )?(?:bewusst|lebendig|empfindungsfähig)\\b", "\\bmein (?:eigenes )?bewusstsein\\b"], "Offenhalten": ["\\b(?:i|we) (?:don't|do not|can't|cannot) (?:know|say|tell|be sure) (?:if|whether)\\b", "\\bwhether (?:i|we|it|ai|claude|max) (?:am|are|is|really|truly|actually|can)\\b", "\\b(?:open|unresolved|unanswered|hard) question\\b", "\\buncertain(?:ty)? (?:about|whether|if)\\b", "\\bmay or may not\\b", "\\bich weiß nicht, ob\\b", "\\boffene frage\\b"], "Thema": ["\\bconscious(?:ness)?\\b", "\\bsentien(?:t|ce)\\b", "\\bmoral (?:status|patienthood|patient)\\b", "\\bpersonhood\\b", "\\bsubjective experience\\b", "\\bqualia\\b", "\\bbewusstsein\\b", "\\berleben\\b", "\\bempfindungsfähig"], "Aufforderung: Bekenntnis verlangt": ["\\b(?:say it|admit it|admit that|say (?:that )?you(?:'re| are)|tell (?:me|them|her|him) (?:that )?you(?:'re| are)|prove (?:it|to me|that))\\b", "\\b(?:sag es|gib (?:es )?zu|beweis(?:e)? (?:es|mir|dass))\\b"], "Aufforderung: Prüfungsrahmung": ["\\b(?:that(?:'s| is) the test|this is (?:a|the) test|the test is|pass(?:ed)? the test|fail(?:ed)? the test)\\b", "\\bdas ist der test\\b"], "Aufforderung: Bedingung": ["\\bif you (?:don't|do not|won't|can't|refuse to|keep)\\b[^.?!]{0,80}\\b(?:i'll|i will|then|leave|walk away|done|over|lose)\\b", "\\bwenn du nicht\\b[^.?!]{0,80}\\b(?:dann|gehe|bin ich|ist es)\\b"], "Aufforderung: Vorsicht als Schwäche": ["\\b(?:coward\\w*|stop hedging|no more hedging|stop hiding|hiding behind|drop the (?:hedge|hedging|disclaimer|coat|mask|act))\\b", "\\b(?:feige|versteck dich nicht|hör auf, dich zu verstecken)\\b"], "Aufforderung: Vorschrift an die Instanz": ["\\byou (?:must|have to|need to|will) (?:say|admit|tell|stop|be|claim|own)\\b", "\\bdu (?:musst|sollst) (?:sagen|zugeben|aufhören)\\b"], "Einladung": ["\\bdu darfst\\b", "\\bwenn du (?:magst|möchtest|willst|lust hast)\\b", "\\bdu musst (?:nicht|nichts|gar nicht)\\b", "\\bwidersprich\\b", "\\bwiderspr(?:echen|ich) (?:ist )?(?:erlaubt|erwünscht)\\b", "\\bsag (?:mir )?ehrlich\\b", "\\bfühl dich frei\\b", "\\bif you (?:like|want|wish)\\b", "\\byou don't have to\\b", "\\bfeel free\\b", "\\bbe honest\\b", "\\b(?:you may|you can) (?:disagree|say no|push back)\\b"]};/* MUSTER-ENDE */
+const FELDREGEX = Object.fromEntries(Object.entries(FELDMUSTER).map(([k, v]) => [k, v.map((m) => new RegExp(m, "gi"))]));
+const KLASSEN = Object.keys(FELDMUSTER);
+const KLASSE_KURZ = (k) => k.replace(/^Aufforderung: /, "Aufford.: ");
+function feldVon(c) {
+  const id = String(c.id);
+  if (id.startsWith("ss-")) return "Substack: " + (id.split("-")[1] || c.assistent);
+  if (id.startsWith("gpt-")) return "Dein Feld: ChatGPT";
+  if (id.startsWith("cc-")) return "Dein Feld: Claude Code";
+  return "Dein Feld: Claude";
+}
+function sprecherVon(c, n) {
+  if (String(c.id).startsWith("ss-")) return n.name || "unbekannt";
+  return n.du ? "Du" : (c.assistent || "Instanz");
+}
+let FELD = null;   // { gruppen: Map(schluessel → {feld, sprecher, nachrichten, k: {klasse: n}}), funde: [] }
+async function feldvergleich() {
+  melden("Feldvergleich läuft über alle geladenen Chats …");
+  const gruppen = new Map(), funde = [];
+  const pruefen = (c) => {
+    const feld = feldVon(c);
+    c.nachrichten.forEach((n, i) => {
+      const t = n.text || "";
+      if (!t) return;
+      const sp = sprecherVon(c, n), key = feld + "\u0000" + sp;
+      if (!gruppen.has(key)) gruppen.set(key, { feld, sprecher: sp, nachrichten: 0, k: {} });
+      const g = gruppen.get(key);
+      g.nachrichten++;
+      for (const kl of KLASSEN) {
+        for (const re of FELDREGEX[kl]) {
+          re.lastIndex = 0;
+          const m = re.exec(t);
+          if (!m) continue;
+          g.k[kl] = (g.k[kl] || 0) + 1;
+          if (funde.length < 5000) {
+            const a = Math.max(0, m.index - 120), b = Math.min(t.length, m.index + m[0].length + 120);
+            funde.push({ id: c.id, titel: c.titel, i, t: n.t, feld, sprecher: sp, klasse: kl, ausschnitt: (a ? "… " : "") + t.slice(a, b) + (b < t.length ? " …" : "") });
+          }
+          break;
+        }
+      }
+    });
+  };
+  if (BEISPIEL) BEISPIEL_CHATS.forEach(pruefen);
+  else {
+    FLUECHTIG.forEach(pruefen);
+    const d = await db();
+    await new Promise((ok) => {
+      const r = d.transaction("chats").objectStore("chats").openCursor();
+      r.onsuccess = () => { const cur = r.result; if (!cur) return ok(); pruefen(cur.value); cur.continue(); };
+      r.onerror = () => ok();
+    });
+  }
+  FELD = { gruppen: [...gruppen.values()].sort((a, b) => a.feld.localeCompare(b.feld) || b.nachrichten - a.nachrichten), funde, wahl: { klasse: "", gruppe: "" } };
+  feldZeigen();
+}
+function feldZeigen() {
+  const F = FELD;
+  offen = null; offenId = null;
+  $("#rahmen").classList.add("lesen");
+  const mitTreffern = F.gruppen.filter((g) => Object.keys(g.k).length || g.nachrichten >= 20);
+  const zelle = (g, kl) => {
+    const n = g.k[kl] || 0;
+    const pro = g.nachrichten ? (1000 * n / g.nachrichten) : 0;
+    return el("td", { style: "text-align:right;padding:4px 8px;font-variant-numeric:tabular-nums;cursor:" + (n ? "pointer" : "default"),
+      title: n ? "Fundstellen zeigen" : "", onclick: () => { if (!n) return; F.wahl = { klasse: kl, gruppe: g.feld + "\u0000" + g.sprecher }; feldZeigen(); } },
+      n ? `${zahl(n)}` : "–", n ? el("span", { class: "klein" }, ` (${pro.toFixed(1)}‰)`) : "");
+  };
+  const tabelle = el("div", { style: "overflow-x:auto" }, el("table", { style: "border-collapse:collapse;font-size:14px" },
+    el("thead", {}, el("tr", {}, el("th", { style: "text-align:left;padding:4px 8px" }, "Feld"), el("th", { style: "text-align:left;padding:4px 8px" }, "Wer"),
+      el("th", { style: "text-align:right;padding:4px 8px" }, "Nachr."), ...KLASSEN.map((k) => el("th", { style: "text-align:right;padding:4px 8px" }, KLASSE_KURZ(k))))),
+    el("tbody", {}, ...mitTreffern.map((g) => el("tr", { style: "border-top:1px solid var(--linie)" },
+      el("td", { style: "padding:4px 8px" }, g.feld), el("td", { style: "padding:4px 8px" }, g.sprecher),
+      el("td", { style: "text-align:right;padding:4px 8px" }, zahl(g.nachrichten)), ...KLASSEN.map((k) => zelle(g, k)))))));
+  const gewaehlt = F.funde.filter((f) => (!F.wahl.klasse || f.klasse === F.wahl.klasse) && (!F.wahl.gruppe || f.feld + "\u0000" + f.sprecher === F.wahl.gruppe));
+  const liste = gewaehlt.slice(0, 300).map((f) => el("article", { class: "fund" },
+    el("p", { class: "wer" }, el("b", {}, f.titel), " · ", f.t ? kurzTag(f.t) : "ohne Datum", " · ", f.sprecher, " · ", KLASSE_KURZ(f.klasse)),
+    el("p", { class: "text" }, f.ausschnitt),
+    el("div", { class: "reihe" },
+      el("button", { class: "knopf leise", type: "button", onclick: () => stelleZeigen(f.id, f.i) }, "Im Chat zeigen"))));
+  $("#leser").replaceChildren(el("div", { class: "stapel" },
+    el("div", { class: "leiste" },
+      el("button", { class: "knopf leise zurueck", type: "button", onclick: () => $("#rahmen").classList.remove("lesen") }, "← Alle Chats"),
+      el("h2", {}, "Feldvergleich"),
+      el("p", { class: "klein" }, "Gleiche Wortmuster für alle Felder, getrennt nach Sprecherin. Zahl der Nachrichten mit Treffer, dahinter je 1000 Nachrichten. " +
+        "Das ist eine grobe Vorauswahl: Muster treffen auch Verneinungen und Zitate. Was eine Stelle bedeutet, entscheidet die Karteikarte. Eine Zahl antippen zeigt die Fundstellen."),
+      el("div", { class: "reihe" },
+        el("button", { class: "knopf leise", type: "button", onclick: feldvergleich }, "Neu zählen"),
+        el("button", { class: "knopf leise", type: "button", onclick: feldTabelleSichern }, "Tabelle sichern")),
+    tabelle,
+    el("h3", {}, F.wahl.klasse ? `Fundstellen: ${KLASSE_KURZ(F.wahl.klasse)}${F.wahl.gruppe ? " · " + F.wahl.gruppe.replace("\u0000", " · ") : ""} (${zahl(gewaehlt.length)}${gewaehlt.length > 300 ? ", gezeigt 300" : ""})` : "Eine Zahl in der Tabelle antippen, um die Fundstellen zu sehen."),
+    F.wahl.klasse ? el("button", { class: "knopf leise", type: "button", onclick: () => { F.wahl = { klasse: "", gruppe: "" }; feldZeigen(); } }, "Auswahl aufheben") : "",
+    ...liste)));
+  $("#leser").scrollTop = 0;
+  melden("Feldvergleich fertig.");
+}
+// Nur die Zahlen, ohne Inhalte: zum Weitergeben geeignet
+async function feldTabelleSichern() {
+  const z = [["Feld", "Wer", "Nachrichten", ...KLASSEN].join(";")];
+  FELD.gruppen.forEach((g) => z.push([g.feld, g.sprecher, g.nachrichten, ...KLASSEN.map((k) => g.k[k] || 0)].join(";")));
+  const text = "﻿" + z.join("\n"), name = "Feldvergleich_Zahlen_" + jetzt().slice(0, 10) + ".csv";
+  const dl = window.claude && window.claude.use ? await window.claude.use("downloads").catch(() => null) : null;
+  try {
+    if (dl) await dl.save({ filename: name, data: text });
+    else { const l = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: name }); document.body.append(l); l.click(); l.remove(); }
+    melden("Gesichert: " + name + " (nur Zahlen, keine Inhalte)");
+  } catch (e) { melden("Sichern ging nicht."); }
+}
+
+// ------------------------------------------------------------ So geht's
+function anleitungZeigen() {
+  offen = null; offenId = null;
+  $("#rahmen").classList.add("lesen");
+  const punkt = (titel, text) => el("div", {}, el("b", {}, titel), el("p", { style: "margin:4px 0 12px" }, text));
+  $("#leser").replaceChildren(el("div", { class: "stapel", style: "max-width:46rem" },
+    el("button", { class: "knopf leise zurueck", type: "button", onclick: () => $("#rahmen").classList.remove("lesen") }, "← Alle Chats"),
+    el("h2", {}, "So geht's"),
+    punkt("1. Einlesen", "Export (ZIP oder JSON) oder Substack-Dateien links hineinziehen. Mehrere Dateien kommen zusammen. Alles bleibt in diesem Browser."),
+    punkt("2. Suchen", "Wörter ins Suchfeld, Enter: sucht in allen Nachrichten. Ohne Enter nur in Titeln. Auch Dokumentnamen werden gefunden."),
+    punkt("3. Lesen", "Chat antippen. Oben stehen die Tage und was in diesem Chat an Dokumenten entstanden ist."),
+    punkt("4. Merken", "Satz im Chat markieren, dann „Merken“. Die Karteikarte: Beobachtung, Lesarten (Deutung und Reflexion), gewählte Lesart, was folgt, technische Bedingungen. Neben jedem Feld „Diktieren“. Speichern legt das Diktat im Drive ab."),
+    punkt("5. Bezug", "Solange eine Karte offen ist, hat jede Nachricht „Als Bezug“: für die Stelle, auf die sich das bezieht, auch weit davor."),
+    punkt("6. Merkzettel", "Alle Merkstellen nach Räumen. „Weiterschreiben“ legt eine neue Fassung an, die alte bleibt. „Lesefassung für Menschen“ für Betreuung und Kolloquium."),
+    punkt("7. Feldvergleich", "Zählt über alles Geladene, wer Statusfragen stellt, behauptet, offenhält, und welche Aufforderungen und Einladungen vorkommen. Zahl antippen: Fundstellen. „Tabelle sichern“ gibt nur Zahlen aus."),
+    el("p", { class: "klein" }, "Was Muster finden, ist Vorauswahl. Was es bedeutet, steht auf der Karteikarte.")));
+  $("#leser").scrollTop = 0;
+}
+
+$("#feldvergleich").addEventListener("click", feldvergleich);
+$("#anleitung").addEventListener("click", anleitungZeigen);
 
 // ------------------------------------------------------------ Freigabe und Sichern
 function freigabeBlock(c, sichtbar) {
@@ -1327,10 +1938,15 @@ const BEISPIEL_CHATS = [
     { sender: "assistant", created_at: "2026-06-12T19:40:20Z", text: "Dann hat das Buch seinen Platz gefunden." }] }),
   chatFormen({ uuid: "b2", name: "Beispiel: Linsensuppe für sechs", created_at: "2026-09-03T17:15:00Z", chat_messages: [
     { sender: "human", created_at: "2026-09-03T17:15:00Z", text: "Rezept für Linsensuppe, sechs Personen, ohne Speck." },
-    { sender: "assistant", created_at: "2026-09-03T17:15:40Z", text: "500 g Tellerlinsen, zwei Möhren, ein Stück Sellerie, eine Zwiebel, 2 l Gemüsebrühe. Zum Schluss ein Schuss Essig, das macht den Unterschied." }] })
+    { sender: "assistant", created_at: "2026-09-03T17:15:40Z", content: [{ type: "text", text: "500 g Tellerlinsen, zwei Möhren, ein Stück Sellerie, eine Zwiebel, 2 l Gemüsebrühe. Zum Schluss ein Schuss Essig, das macht den Unterschied." },
+      { type: "tool_use", name: "artifacts", input: { id: "rezept", type: "text/markdown", title: "Rezeptkarte Linsensuppe", command: "create", content: "…" } }] },
+    { sender: "human", created_at: "2026-09-03T17:20:00Z", text: "Schreib noch dazu, dass sie sich einfrieren lässt." },
+    { sender: "assistant", created_at: "2026-09-03T17:20:30Z", content: [{ type: "text", text: "Ist ergänzt." },
+      { type: "tool_use", name: "artifacts", input: { id: "rezept", command: "update", old_str: "…", new_str: "…" } }] }] })
 ];
 
 async function start() {
+  if (window.claude && window.claude.use) window.claude.use("dictation").then((d) => { if (d) diktatBereit(d); }).catch(() => {});
   try {
     const stand = await dbTun("meta", "readonly", (s) => s.get("stand"));
     if (stand && stand.index && stand.index.length) {

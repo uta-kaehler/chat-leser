@@ -1,6 +1,6 @@
 # Chat-Leser
 
-**A reader for Claude and ChatGPT data exports: find one conversation among hundreds, read it by day, mark passages so you can find them again after the next export, and keep them, with a consent header if you need one.**
+**A reader for Claude and ChatGPT data exports: find one conversation among hundreds, read it by day, mark passages so you can find them again after the next export, document them in a way that keeps observation and interpretation apart, and keep them, with a consent header if you need one.**
 
 Open it here: **[uta-kaehler.github.io/chat-leser](https://uta-kaehler.github.io/chat-leser/)** (best on a computer)
 
@@ -18,14 +18,28 @@ The Chat-Leser turns that file back into conversations.
 | --- | --- |
 | Open | The export as it arrives (ZIP, also a ZIP inside a ZIP) or the unpacked JSON. Several files can be added; nothing is replaced, conversations that are already there are updated. If a Claude export first arrives as a manifest file, the reader lists its parts with their download addresses to copy (the links are single-use, so it does not open them itself) |
 | List | All conversations with start date, last activity and number of messages, sorted by start, by last activity or by length; total number of messages |
-| Search | In titles and first messages, or across the full text of every message. Full-text results are listed as passages with a short excerpt; each one opens the conversation at that message, with what came before and after |
-| Read | One conversation at a time, grouped by day, with the option to jump to a single day or choose a period |
+| Search | In titles, first messages and the names of documents created in a conversation, or (Enter) across the full text of every message. Full-text results are listed as passages with a short excerpt; each one opens the conversation at that message, with what came before and after |
+| Read | One conversation at a time, grouped by day, with the option to jump to a single day or choose a period. Each conversation lists the documents that were created in it (artifacts and files, read from the tool calls; titles only). Where an export names the author of each message, the name is shown |
 | Keep | The chosen period as a Markdown file or copied to the clipboard, word for word, optionally with the reasoning trace where the export contains one |
 | Save a scene | One passage with the messages around it as a Markdown file: source, position, consent header, and a SHA-256 checksum of the wording, so a later copy can be checked against it. The reasoning trace is never included |
-| Bookmarks | Mark any message with a note in your own words and free connections. Bookmarks are grouped by *room*: at first one conversation per room; after a move, a newer conversation can be assigned to the same room. Each bookmark is anchored by conversation ID, message ID, time, a checksum of the wording, and position, and is found again after a new export in that order. If several messages fit equally well, you choose; nothing is guessed. A room can be searched by wording, note and connections. Bookmarks and rooms can be saved and read back as one JSON file |
+| Bookmarks | Mark any message with a note in your own words and free connections. Bookmarks are grouped by *room*: at first one conversation per room; after a move, a newer conversation can be assigned to the same room. Each bookmark is anchored by conversation ID, message ID, time, a checksum of the wording, and position, and is found again after a new export in that order. If several messages fit equally well, you choose; nothing is guessed. A room can be searched by all fields. Bookmarks and rooms can be saved and read back as one JSON file |
+| Index card | Select the exact sentence before bookmarking; only that excerpt goes on the card. The card keeps apart what is often mixed up: **observation** (what is there, as a camera would record it), one or more **readings**, each with a reflection (where does this reading come from, what supports it), the **chosen reading** with a reason, and **what follows** from it. Optionally, for deeper analysis: a **level** for each reading (documented condition, technical explanation as a guess, attribution, theoretical category as a working hypothesis), a reflection on the whole scene, and the **practice category** being tested with a judgement (holds / does not hold / holds under conditions) and the adaptations it needed. Every field keeps dated versions; writing on adds a version and never overwrites the earlier one |
+| Conditions | Each card records the documented conditions of the passage, each with its source (export, the researcher's statement, or *not documented*): model, environment, memory on or off, standing greeting text, project instructions, typed or dictated input, position in the conversation, reasoning trace and tools present, kinds of attachments (no file names), and freely chosen reference passages, also far earlier ones. What happens inside the system is marked as not accessible |
+| Reading copy | All bookmarks as one Markdown file for human readers (supervision, colloquium, a second coder): full wording where the conversation is loaded, all fields separated, checksum, no AI in between |
+| Field comparison | Counts, across everything loaded, where status questions come up, are asserted or kept open, and which forms of request and invitation occur, separated by field and by speaker. The same word patterns apply to every field. It is a rough pre-selection, not an interpretation: patterns also match negations and quotations. Tapping a number lists the passages; the table can be saved with numbers only, without content |
 
-Tested with a real Claude export (October 2026). The ChatGPT export format is supported as documented, but has so far only been tested with a sample file. The bookmarks (November 2026) have been tested in a browser with constructed exports: re-import with shifted positions, without message IDs, two rooms with identical wording, and ambiguous matches; not yet with a real export. Claude Code sessions are not part of
+A short guide (*So geht's*) is built in.
+
+Tested with a real Claude export (October 2026). The ChatGPT export format is supported as documented, but has so far only been tested with a sample file. The bookmarks (November 2026) have been tested in a browser with constructed exports: re-import with shifted positions, without message IDs, two rooms with identical wording, and ambiguous matches; not yet with a real export. The index card, conditions, reading copy and field comparison (December 2026) have been tested in a browser with constructed exports and published texts, not yet with a full real export. Claude Code sessions are not part of
 Anthropic's data export; the reader can still open Claude Code session files (JSONL) if you have them.
+
+## What it does not do
+
+The Chat-Leser opens, finds, anchors and keeps material. It does not interpret it. There is no AI analysis inside: no
+summaries, no automatic coding, no judgement of what a passage means. Every field on an index card is written by the
+person doing the research, and the card keeps observation, conditions and readings apart so that their own
+interpretations stay visible as interpretations. The field comparison counts word patterns as a pre-selection; its
+numbers are not findings. Whatever is concluded from the material is concluded outside the tool.
 
 ## Privacy
 
@@ -55,7 +69,7 @@ AI systems.
 ## How it was developed
 
 Concept, requirements, the consent model, and tests with real exports: Uta Kähler.
-Code: Claude (in Claude Code), in conversation with her. The search in the bookmark list and the review of the bookmark anchors came from a second AI collaborator.
+Code: Claude (in Claude Code), in conversation with her. The search in the bookmark list and the review of the bookmark anchors came from a second AI collaborator. The separation of observation, technical conditions, attribution and theory on the index card responds to methodological feedback on the research project; the observation–interpretation–reflection sequence comes from pedagogical documentation practice.
 
 It is a single HTML file. ZIP files are unpacked with [fflate](https://github.com/101arrowz/fflate) (MIT), which is
 included in this repository.
