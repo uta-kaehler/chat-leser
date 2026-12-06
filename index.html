@@ -1624,20 +1624,36 @@ async function feldvergleich() {
       r.onerror = () => ok();
     });
   }
+  await pruefLaden();
   FELD = { gruppen: [...gruppen.values()].sort((a, b) => a.feld.localeCompare(b.feld) || b.nachrichten - a.nachrichten), funde, wahl: { klasse: "", gruppe: "" } };
   feldZeigen();
 }
+// Prüfung der Fundstellen: Erst durch Lesen entsteht eine Zahl (gegen den Ankereffekt roher Treffer, 06.12.2026).
+// Gespeichert nur in diesem Browser: Schlüssel Chat#Nachricht#Klasse → passt | fehl | unklar
+let PRUEF = {};
+async function pruefLaden() { PRUEF = (await dbTun("meta", "readonly", (s) => s.get("feldpruefung")).catch(() => null)) || {}; }
+async function pruefSetzen(f, wert) {
+  const k = f.id + "#" + f.i + "#" + f.klasse;
+  if (PRUEF[k] === wert) delete PRUEF[k]; else PRUEF[k] = wert;
+  await dbTun("meta", "readwrite", (s) => s.put(PRUEF, "feldpruefung")).catch(() => {});
+}
+const pruefVon = (f) => PRUEF[f.id + "#" + f.i + "#" + f.klasse] || "";
 function feldZeigen() {
   const F = FELD;
   offen = null; offenId = null;
   $("#rahmen").classList.add("lesen");
+  const gk = (g) => g.feld + "\u0000" + g.sprecher;
+  const stand = (g, kl) => {
+    const fs = F.funde.filter((f) => f.klasse === kl && f.feld + "\u0000" + f.sprecher === gk(g));
+    return { treffer: g.k[kl] || 0, passt: fs.filter((f) => pruefVon(f) === "passt").length, geprueft: fs.filter((f) => pruefVon(f)).length };
+  };
   const mitTreffern = F.gruppen.filter((g) => Object.keys(g.k).length || g.nachrichten >= 20);
   const zelle = (g, kl) => {
-    const n = g.k[kl] || 0;
-    const pro = g.nachrichten ? (1000 * n / g.nachrichten) : 0;
-    return el("td", { style: "text-align:right;padding:4px 8px;font-variant-numeric:tabular-nums;cursor:" + (n ? "pointer" : "default"),
-      title: n ? "Fundstellen zeigen" : "", onclick: () => { if (!n) return; F.wahl = { klasse: kl, gruppe: g.feld + "\u0000" + g.sprecher }; feldZeigen(); } },
-      n ? `${zahl(n)}` : "–", n ? el("span", { class: "klein" }, ` (${pro.toFixed(1)}‰)`) : "");
+    const s = stand(g, kl);
+    return el("td", { style: "text-align:right;padding:4px 8px;font-variant-numeric:tabular-nums;cursor:" + (s.treffer ? "pointer" : "default"),
+      title: s.treffer ? "Fundstellen zeigen und prüfen" : "", onclick: () => { if (!s.treffer) return; F.wahl = { klasse: kl, gruppe: gk(g) }; feldZeigen(); } },
+      s.treffer ? (s.geprueft ? el("b", {}, String(s.passt)) : "·") : "–",
+      s.treffer ? el("span", { class: "klein", style: "display:block;color:var(--leise)" }, s.geprueft ? `geprüft ${s.geprueft} von ${s.treffer}` : `${s.treffer} ungeprüft`) : "");
   };
   const tabelle = el("div", { style: "overflow-x:auto" }, el("table", { style: "border-collapse:collapse;font-size:14px" },
     el("thead", {}, el("tr", {}, el("th", { style: "text-align:left;padding:4px 8px" }, "Feld"), el("th", { style: "text-align:left;padding:4px 8px" }, "Wer"),
@@ -1646,37 +1662,48 @@ function feldZeigen() {
       el("td", { style: "padding:4px 8px" }, g.feld), el("td", { style: "padding:4px 8px" }, g.sprecher),
       el("td", { style: "text-align:right;padding:4px 8px" }, zahl(g.nachrichten)), ...KLASSEN.map((k) => zelle(g, k)))))));
   const gewaehlt = F.funde.filter((f) => (!F.wahl.klasse || f.klasse === F.wahl.klasse) && (!F.wahl.gruppe || f.feld + "\u0000" + f.sprecher === F.wahl.gruppe));
+  const pk = (f, wert, text) => el("button", { class: "knopf leise", type: "button", "aria-pressed": String(pruefVon(f) === wert),
+    style: pruefVon(f) === wert ? "border-color:var(--gold);background:var(--gold-flaeche)" : "",
+    onclick: async () => { await pruefSetzen(f, wert); feldZeigen(); } }, text);
   const liste = gewaehlt.slice(0, 300).map((f) => el("article", { class: "fund" },
-    el("p", { class: "wer" }, el("b", {}, f.titel), " · ", f.t ? kurzTag(f.t) : "ohne Datum", " · ", f.sprecher, " · ", KLASSE_KURZ(f.klasse)),
+    el("p", { class: "wer" }, el("b", {}, f.titel), " · ", f.t ? kurzTag(f.t) : "ohne Datum", " · ", f.sprecher, " · Vorfilter: ", KLASSE_KURZ(f.klasse)),
     el("p", { class: "text" }, f.ausschnitt),
     el("div", { class: "reihe" },
+      pk(f, "passt", "passt"), pk(f, "fehl", "Fehltreffer"), pk(f, "unklar", "unklar"),
       el("button", { class: "knopf leise", type: "button", onclick: () => stelleZeigen(f.id, f.i) }, "Im Chat zeigen"))));
   $("#leser").replaceChildren(el("div", { class: "stapel" },
     el("div", { class: "leiste" },
       el("button", { class: "knopf leise zurueck", type: "button", onclick: () => $("#rahmen").classList.remove("lesen") }, "← Alle Chats"),
       el("h2", {}, "Feldvergleich"),
-      el("p", { class: "klein" }, "Gleiche Wortmuster für alle Felder, getrennt nach Sprecherin. Zahl der Nachrichten mit Treffer, dahinter je 1000 Nachrichten. " +
-        "Das ist eine grobe Vorauswahl: Muster treffen auch Verneinungen und Zitate. Was eine Stelle bedeutet, entscheidet die Karteikarte. Eine Zahl antippen zeigt die Fundstellen."),
+      el("p", { class: "klein" }, "Gleiche Wortmuster für alle Felder, getrennt nach Sprecherin. Die Muster finden nur Stellen; eine Zahl entsteht erst durch Prüfen. " +
+        "Groß steht, was du als „passt“ markiert hast, darunter wie viel geprüft ist. Rohtreffer bleiben klein und heißen „ungeprüft“. Eine Zelle antippen: Fundstellen lesen und markieren. " +
+        "Für eine wissenschaftliche Verwendung braucht jede bestätigte Stelle eine Begründung, am besten auf der Karteikarte."),
       el("div", { class: "reihe" },
         el("button", { class: "knopf leise", type: "button", onclick: feldvergleich }, "Neu zählen"),
-        el("button", { class: "knopf leise", type: "button", onclick: feldTabelleSichern }, "Tabelle sichern")),
+        el("button", { class: "knopf leise", type: "button", onclick: feldTabelleSichern }, "Geprüfte Tabelle sichern")),
     tabelle,
-    el("h3", {}, F.wahl.klasse ? `Fundstellen: ${KLASSE_KURZ(F.wahl.klasse)}${F.wahl.gruppe ? " · " + F.wahl.gruppe.replace("\u0000", " · ") : ""} (${zahl(gewaehlt.length)}${gewaehlt.length > 300 ? ", gezeigt 300" : ""})` : "Eine Zahl in der Tabelle antippen, um die Fundstellen zu sehen."),
+    el("h3", {}, F.wahl.klasse ? `Fundstellen: ${KLASSE_KURZ(F.wahl.klasse)}${F.wahl.gruppe ? " · " + F.wahl.gruppe.replace("\u0000", " · ") : ""}${gewaehlt.length > 300 ? " (die ersten 300)" : ""}` : "Eine Zelle in der Tabelle antippen, um die Fundstellen zu lesen und zu prüfen."),
     F.wahl.klasse ? el("button", { class: "knopf leise", type: "button", onclick: () => { F.wahl = { klasse: "", gruppe: "" }; feldZeigen(); } }, "Auswahl aufheben") : "",
     ...liste)));
-  $("#leser").scrollTop = 0;
   melden("Feldvergleich fertig.");
 }
-// Nur die Zahlen, ohne Inhalte: zum Weitergeben geeignet
+// Nur geprüfte Zahlen, ohne Inhalte: je Klasse „bestätigt“ und „geprüft von Treffern“
 async function feldTabelleSichern() {
-  const z = [["Feld", "Wer", "Nachrichten", ...KLASSEN].join(";")];
-  FELD.gruppen.forEach((g) => z.push([g.feld, g.sprecher, g.nachrichten, ...KLASSEN.map((k) => g.k[k] || 0)].join(";")));
-  const text = "﻿" + z.join("\n"), name = "Feldvergleich_Zahlen_" + jetzt().slice(0, 10) + ".csv";
+  const z = [["Feld", "Wer", "Nachrichten", ...KLASSEN.flatMap((k) => [k + " bestätigt", k + " geprüft/Treffer"])].join(";")];
+  FELD.gruppen.forEach((g) => {
+    const zeile = [g.feld, g.sprecher, g.nachrichten];
+    KLASSEN.forEach((kl) => {
+      const fs = FELD.funde.filter((f) => f.klasse === kl && f.feld === g.feld && f.sprecher === g.sprecher);
+      zeile.push(fs.filter((f) => pruefVon(f) === "passt").length, fs.filter((f) => pruefVon(f)).length + "/" + (g.k[kl] || 0));
+    });
+    z.push(zeile.join(";"));
+  });
+  const text = "﻿" + z.join("\n"), name = "Feldvergleich_geprueft_" + jetzt().slice(0, 10) + ".csv";
   const dl = window.claude && window.claude.use ? await window.claude.use("downloads").catch(() => null) : null;
   try {
     if (dl) await dl.save({ filename: name, data: text });
     else { const l = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: name }); document.body.append(l); l.click(); l.remove(); }
-    melden("Gesichert: " + name + " (nur Zahlen, keine Inhalte)");
+    melden("Gesichert: " + name + " (nur geprüfte Zahlen, keine Inhalte)");
   } catch (e) { melden("Sichern ging nicht."); }
 }
 
@@ -1694,7 +1721,7 @@ function anleitungZeigen() {
     punkt("4. Merken", "Satz im Chat markieren, dann „Merken“. Die Karteikarte: Beobachtung, Lesarten (Deutung und Reflexion), gewählte Lesart, was folgt, technische Bedingungen. Neben jedem Feld „Diktieren“. Speichern legt das Diktat im Drive ab."),
     punkt("5. Bezug", "Solange eine Karte offen ist, hat jede Nachricht „Als Bezug“: für die Stelle, auf die sich das bezieht, auch weit davor."),
     punkt("6. Merkzettel", "Alle Merkstellen nach Räumen. „Weiterschreiben“ legt eine neue Fassung an, die alte bleibt. „Lesefassung für Menschen“ für Betreuung und Kolloquium."),
-    punkt("7. Feldvergleich", "Zählt über alles Geladene, wer Statusfragen stellt, behauptet, offenhält, und welche Aufforderungen und Einladungen vorkommen. Zahl antippen: Fundstellen. „Tabelle sichern“ gibt nur Zahlen aus."),
+    punkt("7. Feldvergleich", "Findet über alles Geladene Stellen zu Statusfragen, Behauptungen, Offenhalten, Aufforderungen und Einladungen. Zelle antippen, Stellen lesen und als „passt“, „Fehltreffer“ oder „unklar“ markieren. Erst dann entsteht eine Zahl. „Geprüfte Tabelle sichern“ gibt nur geprüfte Zahlen aus."),
     el("p", { class: "klein" }, "Was Muster finden, ist Vorauswahl. Was es bedeutet, steht auf der Karteikarte.")));
   $("#leser").scrollTop = 0;
 }

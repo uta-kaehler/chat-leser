@@ -26,7 +26,7 @@ The Chat-Leser turns that file back into conversations.
 | Index card | Select the exact sentence before bookmarking; only that excerpt goes on the card. The card keeps apart what is often mixed up: **observation** (what is there, as a camera would record it), one or more **readings**, each with a reflection (where does this reading come from, what supports it), the **chosen reading** with a reason, and **what follows** from it. Optionally, for deeper analysis: a **level** for each reading (documented condition, technical explanation as a guess, attribution, theoretical category as a working hypothesis), a reflection on the whole scene, and the **practice category** being tested with a judgement (holds / does not hold / holds under conditions) and the adaptations it needed. Every field keeps dated versions; writing on adds a version and never overwrites the earlier one |
 | Conditions | Each card records the documented conditions of the passage, each with its source (export, the researcher's statement, or *not documented*): model, environment, memory on or off, standing greeting text, project instructions, typed or dictated input, position in the conversation, reasoning trace and tools present, kinds of attachments (no file names), and freely chosen reference passages, also far earlier ones. What happens inside the system is marked as not accessible |
 | Reading copy | All bookmarks as one Markdown file for human readers (supervision, colloquium, a second coder): full wording where the conversation is loaded, all fields separated, checksum, no AI in between |
-| Field comparison | Counts, across everything loaded, where status questions come up, are asserted or kept open, and which forms of request and invitation occur, separated by field and by speaker. The same word patterns apply to every field. It is a rough pre-selection, not an interpretation: patterns also match negations and quotations. Tapping a number lists the passages; the table can be saved with numbers only, without content |
+| Field comparison | Finds passages, across everything loaded, where status questions come up, are asserted or kept open, and which forms of request and invitation occur, separated by field and by speaker. The same word patterns apply to every field. Raw matches are shown only as "unreviewed": a number appears only once you have read the passages and marked each one as fitting, a false match, or unclear, so that a rough pattern count never becomes an anchor. The table can be saved with reviewed numbers only, without content |
 
 A short guide (*So geht's*) is built in.
 
@@ -38,8 +38,8 @@ Anthropic's data export; the reader can still open Claude Code session files (JS
 The Chat-Leser opens, finds, anchors and keeps material. It does not interpret it. There is no AI analysis inside: no
 summaries, no automatic coding, no judgement of what a passage means. Every field on an index card is written by the
 person doing the research, and the card keeps observation, conditions and readings apart so that their own
-interpretations stay visible as interpretations. The field comparison counts word patterns as a pre-selection; its
-numbers are not findings. Whatever is concluded from the material is concluded outside the tool.
+interpretations stay visible as interpretations. The field comparison uses word patterns only to find passages; a number appears only after
+the researcher has reviewed them. Whatever is concluded from the material is concluded outside the tool.
 
 ## Privacy
 
