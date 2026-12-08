@@ -112,10 +112,10 @@ body.bezugwahl .bezugknopf { display: inline-flex !important; }
       <div class="kopf"><h1>Chat-Leser</h1><span class="klein" id="bestand"></span></div>
       <div class="laden" id="laden">
         <span class="etikett">Export öffnen</span>
-        <span class="klein">Die Datei <b>conversations-000.zip</b> aus dem Claude-Export hierher ziehen oder auswählen. Hast du vom Claude-Export erst nur die <b>manifest-….json</b>, zieh die hierher: Dann erscheint ein Knopf zum Herunterladen der Chats. Oder den ChatGPT-Export (ZIP mit <b>conversations.json</b>). Jede weitere Datei kommt hinzu. Gelesen wird nur in diesem Browser, nichts wird hochgeladen.</span>
+        <span class="klein">Die Datei <b>conversations-000.zip</b> aus dem Claude-Export hierher ziehen oder auswählen. Hast du vom Claude-Export erst nur die <b>manifest-….json</b>, zieh die hierher: Dann erscheint ein Knopf zum Herunterladen der Chats. Oder den ChatGPT-Export (ZIP mit <b>conversations.json</b>) oder den Copilot-Export (<b>copilot-activity-history.csv</b>) oder den Perplexity-Export (ZIP). Jede weitere Datei kommt hinzu. Gelesen wird nur in diesem Browser, nichts wird hochgeladen.</span>
         <div class="reihe">
           <label class="knopf" for="datei">Datei wählen</label>
-          <input type="file" id="datei" accept=".zip,.json,.jsonl,application/zip,application/json" multiple hidden>
+          <input type="file" id="datei" accept=".zip,.json,.jsonl,.csv,application/zip,application/json,text/csv" multiple hidden>
           <button class="knopf leise" id="vergessen" type="button" hidden>Kopie in diesem Browser löschen</button>
         </div>
         <div class="balken" id="balken" hidden><i></i></div>
@@ -131,6 +131,7 @@ body.bezugwahl .bezugknopf { display: inline-flex !important; }
         </div>
         <span class="reihe"><button class="knopf leise" id="merkzettel" type="button" title="Gemerkte Stellen, nach Räumen geordnet">Merkzettel</button>
           <button class="knopf leise" id="feldvergleich" type="button" title="Statusaussagen, Aufforderungen und Einladungen über alle geladenen Felder zählen">Feldvergleich</button>
+          <button class="knopf leise" id="bestandzeit" type="button" title="Wie viele Nachrichten vor und nach einem Stichtag, je Feld und Monat">Bestand nach Zeit</button>
           <button class="knopf leise" id="anleitung" type="button" title="Kurze Anleitung">So geht's</button>
         <button class="knopf leise" id="volltext" type="button" title="Durchsucht alle Nachrichten. Dauert bei großen Exporten einen Moment.">Volltext</button></span>
       </div>
@@ -315,6 +316,19 @@ function chatFormen(c) {
     dokumente: dokumenteSammeln(nachrichten)
   };
 }
+function perplexityChat(c) {
+  const n = [];
+  (c.entries || []).forEach((e) => {
+    const t = e.created_at || "";
+    if (e.query) n.push({ du: true, t, text: String(e.query).trim(), denk: "", werkzeuge: [], dateien: [] });
+    if (e.answer) n.push({ du: false, t, text: String(e.answer).trim(), denk: "", werkzeuge: [], dateien: [] });
+  });
+  const erste = n.find((x) => x.du && x.text);
+  const beginn = c.created_at || (n[0] && n[0].t) || "", zuletzt = c.updated_at || (n.length ? n[n.length - 1].t : beginn);
+  return { id: "px-" + (c.context_uuid || Math.random().toString(36).slice(2)), titel: (c.context_title || "").trim() || "Ohne Titel",
+    assistent: "Perplexity", beginn, zuletzt, nachrichten: n, anzahl: n.length,
+    tage: [...new Set(n.map((x) => tagSchluessel(x.t)))], vorschau: erste ? erste.text.slice(0, 200) : "", denkspur: false, dokumente: [] };
+}
 const indexEintrag = (c) => ({ id: c.id, titel: c.titel, beginn: c.beginn, zuletzt: c.zuletzt, anzahl: c.anzahl, tage: c.tage.length, vorschau: c.vorschau, denkspur: c.denkspur,
   dokumente: (c.dokumente || []).map((d) => d.titel) });
 
@@ -437,6 +451,71 @@ class ZeilenStrom {
   ende() { if (this.rest.trim()) { try { this.beiZeile(JSON.parse(this.rest)); } catch (e) {} } this.rest = ""; }
 }
 
+// Tabellen-Exporte (CSV), z. B. Microsoft Copilot: eine Zeile pro Nachricht.
+// Liest Felder in Anführungszeichen mit Zeilenumbrüchen und verdoppelten Anführungszeichen (RFC 4180).
+class CsvStrom {
+  constructor(beiZeile) { this.beiZeile = beiZeile; this.feld = ""; this.zeile = []; this.inZitat = false; this.zitatEnde = false; this.erstes = true; }
+  schieben(s) {
+    if (this.erstes) { s = s.replace(/^﻿/, ""); this.erstes = false; }
+    let feld = this.feld;
+    for (let i = 0; i < s.length; i++) {
+      const z = s[i];
+      if (this.inZitat) {
+        if (z === '"') { this.inZitat = false; this.zitatEnde = true; } else feld += z;
+        continue;
+      }
+      if (z === '"') { if (this.zitatEnde) feld += '"'; this.inZitat = true; this.zitatEnde = false; continue; }
+      this.zitatEnde = false;
+      if (z === ",") { this.zeile.push(feld); feld = ""; }
+      else if (z === "\n") { this.zeile.push(feld.replace(/\r$/, "")); feld = ""; this.fertig(); }
+      else feld += z;
+    }
+    this.feld = feld;
+  }
+  fertig() { const z = this.zeile; this.zeile = []; if (z.length > 1 || (z[0] || "").trim()) this.beiZeile(z); }
+  ende() { if (this.feld || this.zeile.length) { this.zeile.push(this.feld.replace(/\r$/, "")); this.feld = ""; this.fertig(); } }
+}
+// Spaltennamen der bekannten Tabellen-Exporte; die Kopfzeile entscheidet, welche Spalte was ist
+const SPALTEN = {
+  chat: ["conversation", "chatname", "conversationtitle", "thread"],
+  zeit: ["time", "createdat", "timestamp", "date", "datetime"],
+  text: ["message", "messagecontent", "prompt", "content", "text"],
+  wer: ["author", "role", "sender", "from"]
+};
+class TabellenSammler {
+  constructor(quelle) { this.quelle = quelle; this.kopf = null; this.chats = new Map(); this.zeilen = 0; this.unbekannt = false; }
+  zeile(z) {
+    if (!this.kopf) {
+      const namen = z.map((n) => String(n).toLowerCase().replace(/[^a-z]/g, ""));
+      const finde = (art) => namen.findIndex((n) => SPALTEN[art].includes(n));
+      this.kopf = { chat: finde("chat"), zeit: finde("zeit"), text: finde("text"), wer: finde("wer") };
+      if (this.kopf.text < 0) this.unbekannt = true;
+      return;
+    }
+    if (this.unbekannt) return;
+    const k = this.kopf, text = (z[k.text] || "").replace(/\r\n?/g, "\n").trim();
+    if (!text) return;
+    this.zeilen++;
+    const name = (k.chat >= 0 ? z[k.chat] : "") || "Ohne Titel";
+    const wer = (k.wer >= 0 ? z[k.wer] : "user").trim().toLowerCase();
+    const du = !/^(ai|assistant|bot|copilot|model|system)$/.test(wer);
+    if (!this.chats.has(name)) this.chats.set(name, []);
+    this.chats.get(name).push({ du, t: k.zeit >= 0 ? (z[k.zeit] || "").trim() : "", text, denk: "", werkzeuge: [], dateien: [], reihe: this.zeilen });
+  }
+  liste() {
+    const out = [];
+    for (const [name, n] of this.chats) {
+      n.sort((a, b) => String(a.t).localeCompare(String(b.t)) || a.reihe - b.reihe);
+      n.forEach((x) => delete x.reihe);
+      const erste = n.find((x) => x.du && x.text);
+      out.push({ id: this.quelle + "-" + name, titel: name, assistent: this.quelle === "copilot" ? "Copilot" : "Instanz",
+        beginn: n[0].t, zuletzt: n[n.length - 1].t, nachrichten: n, anzahl: n.length,
+        tage: [...new Set(n.map((x) => tagSchluessel(x.t)))], vorschau: erste ? erste.text.slice(0, 200) : "", denkspur: false, dokumente: [] });
+    }
+    return out;
+  }
+}
+
 // Inhaltsverzeichnis des Claude-Exports: Download-Knöpfe statt Fehlermeldung.
 // Die Links bleiben nur auf der Seite; sie werden nirgends gespeichert.
 const EXPORTTEILE = {
@@ -500,7 +579,7 @@ async function exportLesen(datei) {
   };
   const chatDazu = (c) => { neu.push(indexEintrag(c)); puffer.push(c); };
   const skizzen = [], proDatei = [];
-  const gefundenBisher = () => neu.length + sammler.sitzungen.size;
+  const gefundenBisher = () => neu.length + sammler.sitzungen.size + tabellen.reduce((n, t) => n + t.chats.size, 0);
   const chatsWort = (n) => n === 1 ? "1 Chat" : zahl(n) + " Chats";
   const dateiBericht = { datei: datei.name, proDatei, gefunden: 0 };
   BERICHTE.push(dateiBericht);
@@ -514,6 +593,8 @@ async function exportLesen(datei) {
     if (tiefe === 0 && Array.isArray(roh.docs) && "prompt_template" in roh) nurProjekte = true;
     if (Array.isArray(roh)) { roh.forEach((x) => beiChat(x, sitzung, tiefe + 1)); return; }
     if (Array.isArray(roh.chat_messages)) { chatDazu(chatFormen(roh)); return; }
+    // Perplexity: ein Thread mit Einträgen aus Frage (query) und Antwort (answer)
+    if (Array.isArray(roh.entries) && ("context_uuid" in roh || "context_title" in roh)) { chatDazu(perplexityChat(roh)); return; }
     if (roh.mapping && typeof roh.mapping === "object" && ("current_node" in roh || "create_time" in roh)) { chatDazu(chatFormen(chatgptZuClaude(roh))); return; }
     const art = roh.type || roh.role;
     if ((art === "user" || art === "assistant" || art === "human") && (roh.message || roh.content !== undefined)) {
@@ -535,7 +616,11 @@ async function exportLesen(datei) {
     if (o && typeof o === "object") return t > 2 ? "{…}" : "{" + Object.keys(o).slice(0, 12).map((k) => k + (o[k] && typeof o[k] === "object" ? ":" + aufbau(o[k], t + 1) : "")).join(", ") + "}";
     return "";
   };
-  const stromFuer = (name) => /\.jsonl$/i.test(name) ? new ZeilenStrom(beiChat) : new JsonStrom(beiChat);
+  const tabellen = [];
+  const stromFuer = (name) => {
+    if (/\.csv$/i.test(name)) { const t = new TabellenSammler(/copilot/i.test(name) ? "copilot" : "tabelle"); tabellen.push(t); return new CsvStrom((z) => t.zeile(z)); }
+    return /\.jsonl$/i.test(name) ? new ZeilenStrom(beiChat) : new JsonStrom(beiChat);
+  };
   const istZip = /\.zip$/i.test(datei.name) || datei.type.includes("zip");
   let ziel;
   if (istZip) {
@@ -553,7 +638,7 @@ async function exportLesen(datei) {
           try {
             const alles = new Uint8Array(stuecke.reduce((n, s) => n + s.length, 0));
             let pos = 0; for (const s of stuecke) { alles.set(s, pos); pos += s.length; }
-            const innen = fflate.unzipSync(alles, { filter: (g) => /\.jsonl?$/i.test(g.name) });
+            const innen = fflate.unzipSync(alles, { filter: (g) => /\.(jsonl?|csv)$/i.test(g.name) });
             for (const [name, bytes] of Object.entries(innen)) {
               const strom = stromFuer(name); strom.schieben(new TextDecoder().decode(bytes)); strom.ende();
               dateinamen.push(f.name + " → " + name);
@@ -564,7 +649,7 @@ async function exportLesen(datei) {
         try { f.start(); } catch (e) { entpackFehler = (e && e.message) || String(e); }
         return;
       }
-      if (!/\.jsonl?$/i.test(f.name)) { proDatei.push(`${f.name}: übersprungen (keine JSON-Datei)`); return; }
+      if (!/\.(jsonl?|csv)$/i.test(f.name)) { proDatei.push(`${f.name}: übersprungen (keine JSON- oder CSV-Datei)`); return; }
       const strom = stromFuer(f.name), dec = new TextDecoder();
       const vorher = gefundenBisher();
       f.ondata = (err, stueck, letztes) => {
@@ -590,7 +675,7 @@ async function exportLesen(datei) {
     ziel(value, false);
     gelesen += value.length;
     balken.firstElementChild.style.width = (100 * gelesen / datei.size).toFixed(1) + "%";
-    stand.textContent = `${(gelesen / 1048576).toFixed(0)} von ${(datei.size / 1048576).toFixed(0)} MB · ${zahl(neu.length + sammler.sitzungen.size)} Chats gefunden`;
+    stand.textContent = `${(gelesen / 1048576).toFixed(0)} von ${(datei.size / 1048576).toFixed(0)} MB · ${zahl(gefundenBisher())} Chats gefunden`;
     if (puffer.length >= 20) await ablegen();
   }
   } catch (e) {
@@ -602,6 +687,7 @@ async function exportLesen(datei) {
     return;
   }
   sammler.chats().forEach(chatDazu);
+  tabellen.forEach((t) => t.liste().forEach(chatDazu));
   await ablegen();
   balken.hidden = true;
   dateiBericht.gefunden = neu.length;
@@ -1580,6 +1666,8 @@ function feldVon(c) {
   if (id.startsWith("ss-")) return "Substack: " + (id.split("-")[1] || c.assistent);
   if (id.startsWith("gpt-")) return "Dein Feld: ChatGPT";
   if (id.startsWith("cc-")) return "Dein Feld: Claude Code";
+  if (id.startsWith("copilot-")) return "Dein Feld: Copilot";
+  if (id.startsWith("px-")) return "Dein Feld: Perplexity";
   return "Dein Feld: Claude";
 }
 function sprecherVon(c, n) {
@@ -1627,6 +1715,103 @@ async function feldvergleich() {
   await pruefLaden();
   FELD = { gruppen: [...gruppen.values()].sort((a, b) => a.feld.localeCompare(b.feld) || b.nachrichten - a.nachrichten), funde, wahl: { klasse: "", gruppe: "" } };
   feldZeigen();
+}
+// ------------------------------------------------------------ Bestand nach Zeit
+// Zählt Nachrichten je Feld vor und ab einem Stichtag sowie je Monat. Nur Zahlen, keine Inhalte.
+// Der Stichtag ist eine Markierung der Verfasserin, kein Ereignis im Material.
+let ZEIT = null; // { felder: Map(feld → Map(tag → {du, inst})) }
+async function bestandNachZeit() {
+  melden("Zähle Nachrichten nach Datum …");
+  const felder = new Map();
+  const zaehlen = (c) => {
+    const feld = feldVon(c);
+    if (!felder.has(feld)) felder.set(feld, new Map());
+    const tage = felder.get(feld);
+    c.nachrichten.forEach((n) => {
+      if (!n.text && !n.denk) return;
+      const tag = n.t ? tagSchluessel(n.t) : "unbekannt";
+      if (!tage.has(tag)) tage.set(tag, { du: 0, inst: 0 });
+      tage.get(tag)[n.du ? "du" : "inst"]++;
+    });
+  };
+  if (BEISPIEL) BEISPIEL_CHATS.forEach(zaehlen);
+  else {
+    FLUECHTIG.forEach(zaehlen);
+    const d = await db();
+    await new Promise((ok) => {
+      const r = d.transaction("chats").objectStore("chats").openCursor();
+      r.onsuccess = () => { const cur = r.result; if (!cur) return ok(); zaehlen(cur.value); cur.continue(); };
+      r.onerror = () => ok();
+    });
+  }
+  const gespeichert = (await dbTun("meta", "readonly", (s) => s.get("wendepunkte")).catch(() => null)) || {};
+  ZEIT = { felder, stich: { global: gespeichert.global || "2026-04-13", felder: gespeichert.felder || {} } };
+  zeitZeigen();
+}
+async function stichSpeichern() { await dbTun("meta", "readwrite", (s) => s.put(ZEIT.stich, "wendepunkte")).catch(() => {}); }
+function zeitRechnen() {
+  const zeilen = [], monate = new Set();
+  for (const [feld, tage] of [...ZEIT.felder].sort((a, b) => a[0].localeCompare(b[0]))) {
+    const stich = ZEIT.stich.felder[feld] || ZEIT.stich.global;
+    const z = { feld, stich, vor: 0, ab: 0, ohne: 0, vorDu: 0, abDu: 0, erster: "", monat: {} };
+    for (const [tag, k] of tage) {
+      const n = k.du + k.inst;
+      if (tag === "unbekannt") { z.ohne += n; continue; }
+      if (!z.erster || tag < z.erster) z.erster = tag;
+      if (tag < stich) { z.vor += n; z.vorDu += k.du; } else { z.ab += n; z.abDu += k.du; }
+      const m = tag.slice(0, 7); monate.add(m); z.monat[m] = (z.monat[m] || 0) + n;
+    }
+    zeilen.push(z);
+  }
+  return { zeilen, monate: [...monate].sort() };
+}
+function zeitZeigen() {
+  offen = null; offenId = null;
+  $("#rahmen").classList.add("lesen");
+  const { zeilen, monate } = zeitRechnen();
+  const summe = (k) => zeilen.reduce((n, z) => n + z[k], 0);
+  const datum = (wert, beiAenderung) => el("input", { type: "date", value: wert, onchange: async (e) => { beiAenderung(e.target.value); await stichSpeichern(); zeitZeigen(); } });
+  const td = (x, rechts) => el("td", { style: "padding:4px 8px;" + (rechts ? "text-align:right;font-variant-numeric:tabular-nums" : "") }, x);
+  const th = (x, rechts) => el("th", { style: "padding:4px 8px;text-align:" + (rechts ? "right" : "left") }, x);
+  const tabelle = el("div", { style: "overflow-x:auto" }, el("table", { style: "border-collapse:collapse;font-size:14px" },
+    el("thead", {}, el("tr", {}, th("Feld"), th("Stichtag"), th("vorher", 1), th("ab Stichtag", 1), th("ohne Datum", 1), th("erste Nachricht"))),
+    el("tbody", {}, ...zeilen.map((z) => el("tr", { style: "border-top:1px solid var(--linie)" },
+      td(z.feld),
+      td(datum(z.stich, (v) => { if (v && v !== ZEIT.stich.global) ZEIT.stich.felder[z.feld] = v; else delete ZEIT.stich.felder[z.feld]; })),
+      td(el("span", {}, zahl(z.vor), el("span", { class: "klein", style: "display:block;color:var(--leise)" }, "davon du " + zahl(z.vorDu))), 1),
+      td(el("span", {}, zahl(z.ab), el("span", { class: "klein", style: "display:block;color:var(--leise)" }, "davon du " + zahl(z.abDu))), 1),
+      td(zahl(z.ohne), 1), td(z.erster ? kurzTag(z.erster) : "–"))),
+      el("tr", { style: "border-top:2px solid var(--linie);font-weight:600" }, td("Summe"), td(""), td(zahl(summe("vor")), 1), td(zahl(summe("ab")), 1), td(zahl(summe("ohne")), 1), td("")))));
+  const monatsTabelle = el("div", { style: "overflow-x:auto" }, el("table", { style: "border-collapse:collapse;font-size:14px" },
+    el("thead", {}, el("tr", {}, th("Monat"), ...zeilen.map((z) => th(z.feld.replace(/^Dein Feld: /, ""), 1)), th("zusammen", 1))),
+    el("tbody", {}, ...monate.map((m) => el("tr", { style: "border-top:1px solid var(--linie)" }, td(m),
+      ...zeilen.map((z) => td(z.monat[m] ? zahl(z.monat[m]) : "·", 1)), td(zahl(zeilen.reduce((n, z) => n + (z.monat[m] || 0), 0)), 1))))));
+  $("#leser").replaceChildren(el("div", { class: "stapel" },
+    el("div", { class: "leiste" },
+      el("button", { class: "knopf leise zurueck", type: "button", onclick: () => $("#rahmen").classList.remove("lesen") }, "← Alle Chats"),
+      el("h2", {}, "Bestand nach Zeit"),
+      el("p", { class: "klein" }, "Wie viele Nachrichten vor und ab einem Stichtag liegen, je Feld. Der Stichtag ist deine Markierung im Rückblick, kein Ereignis im Material; " +
+        "für jedes Feld kann ein eigener gesetzt werden. Die Zahl zeigt den Umfang, nicht, was sich verändert hat. Gezählt wird nur, was gerade geladen ist; Nachrichten ohne Datum stehen gesondert."),
+      el("div", { class: "reihe" }, el("label", {}, "Stichtag für alle Felder: ", datum(ZEIT.stich.global, (v) => { ZEIT.stich.global = v || "2026-04-13"; })),
+        el("button", { class: "knopf leise", type: "button", onclick: zeitSichern }, "Tabelle sichern"))),
+    tabelle,
+    el("h3", {}, "Nachrichten je Monat"),
+    monatsTabelle));
+  melden("Bestand nach Zeit fertig.");
+}
+async function zeitSichern() {
+  const { zeilen, monate } = zeitRechnen();
+  const z = ["Feld;Stichtag;vorher;davon du vorher;ab Stichtag;davon du ab Stichtag;ohne Datum;erste Nachricht"];
+  zeilen.forEach((r) => z.push([r.feld, r.stich, r.vor, r.vorDu, r.ab, r.abDu, r.ohne, r.erster].join(";")));
+  z.push("", ["Monat", ...zeilen.map((r) => r.feld)].join(";"));
+  monate.forEach((m) => z.push([m, ...zeilen.map((r) => r.monat[m] || 0)].join(";")));
+  const text = "\uFEFF" + z.join("\n"), name = "Bestand_nach_Zeit_" + jetzt().slice(0, 10) + ".csv";
+  const dl = window.claude && window.claude.use ? await window.claude.use("downloads").catch(() => null) : null;
+  try {
+    if (dl) await dl.save({ filename: name, data: text });
+    else { const l = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: name }); document.body.append(l); l.click(); l.remove(); }
+    melden("Gesichert: " + name + " (nur Zahlen, keine Inhalte)");
+  } catch (e) { melden("Sichern ging nicht."); }
 }
 // Prüfung der Fundstellen: Erst durch Lesen entsteht eine Zahl (gegen den Ankereffekt roher Treffer, 06.12.2026).
 // Gespeichert nur in diesem Browser: Schlüssel Chat#Nachricht#Klasse → passt | fehl | unklar
@@ -1727,6 +1912,7 @@ function anleitungZeigen() {
 }
 
 $("#feldvergleich").addEventListener("click", feldvergleich);
+$("#bestandzeit").addEventListener("click", bestandNachZeit);
 $("#anleitung").addEventListener("click", anleitungZeigen);
 
 // ------------------------------------------------------------ Freigabe und Sichern
@@ -1928,7 +2114,7 @@ ladenFeld.addEventListener("dragleave", () => ladenFeld.classList.remove("druebe
 // Ein hineingezogener Ordner wird nach .zip/.json/.jsonl-Dateien durchsucht
 function ordnerDateien(eintrag) {
   return new Promise((ok) => {
-    if (eintrag.isFile) { eintrag.file((f) => ok(/\.(zip|jsonl?)$/i.test(f.name) ? [f] : []), () => ok([])); return; }
+    if (eintrag.isFile) { eintrag.file((f) => ok(/\.(zip|jsonl?|csv)$/i.test(f.name) ? [f] : []), () => ok([])); return; }
     const leser = eintrag.createReader(), alle = [];
     const weiter = () => leser.readEntries(async (teil) => {
       if (!teil.length) { ok((await Promise.all(alle.map(ordnerDateien))).flat()); return; }
