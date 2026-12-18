@@ -99,6 +99,12 @@ details.freigabe summary { cursor: pointer; font-weight: 600; }
 .fund .text { font: 16px/1.55 var(--lese); white-space: pre-wrap; overflow-wrap: anywhere; margin: 0; }
 .fund .wer { margin: 0; font-size: 13px; color: var(--leise); }
 .nachricht.ziel { outline: 3px solid var(--gold); outline-offset: 6px; border-radius: 8px; }
+.ort { position: sticky; top: 0; z-index: 3; background: var(--grund); border-bottom: 2px solid var(--gold); padding: 8px 0; display: grid; gap: 6px; }
+.ort .wo { font-size: 14px; overflow-wrap: anywhere; }
+.ort .wo b { font: 600 15px/1.3 var(--lese); }
+.ort .suche { display: flex; gap: 6px; align-items: center; }
+.ort .suche input { min-height: 36px; flex: 1; }
+.ort .suche button { min-height: 36px; padding: 0 10px; }
 .bezugknopf { display: none !important; }
 body.bezugwahl .bezugknopf { display: inline-flex !important; }
 .check input { width: 18px; height: 18px; accent-color: var(--gold); }
@@ -132,6 +138,7 @@ body.bezugwahl .bezugknopf { display: inline-flex !important; }
         <span class="reihe"><button class="knopf leise" id="merkzettel" type="button" title="Gemerkte Stellen, nach Räumen geordnet">Merkzettel</button>
           <button class="knopf leise" id="feldvergleich" type="button" title="Statusaussagen, Aufforderungen und Einladungen über alle geladenen Felder zählen">Feldvergleich</button>
           <button class="knopf leise" id="bestandzeit" type="button" title="Wie viele Nachrichten vor und nach einem Stichtag, je Feld und Monat">Bestand nach Zeit</button>
+          <button class="knopf leise" id="gzeit" type="button" title="Wie viele Stunden im Gespräch, geschätzt aus den Zeitstempeln">Gesprächszeit</button>
           <button class="knopf leise" id="anleitung" type="button" title="Kurze Anleitung">So geht's</button>
         <button class="knopf leise" id="volltext" type="button" title="Durchsucht alle Nachrichten. Dauert bei großen Exporten einen Moment.">Volltext</button></span>
       </div>
@@ -783,6 +790,7 @@ document.querySelectorAll("[data-sort]").forEach((b) => b.addEventListener("clic
 // Volltext: findet die einzelnen Stellen (Szenen), nicht nur die Chats.
 // Mehrere Wörter: alle müssen in derselben Nachricht stehen. Gesucht wird im sichtbaren Text, nicht in der Denkspur.
 const FUND_GRENZE = 600;
+let fundFilter = "";  // nur Fundstellen aus einem Chat zeigen (Chat-id) oder alle
 let FUNDE = null;   // { woerter, liste: [{ id, titel, i, t, du, text }], chats }
 $("#volltext").addEventListener("click", async () => {
   const woerter = suchwort.toLowerCase().split(/\s+/).filter(Boolean);
@@ -817,6 +825,7 @@ $("#volltext").addEventListener("click", async () => {
   volltextTreffer = treffer;
   listeZeigen();
   liste.sort((a, b) => String(a.t).localeCompare(String(b.t)));
+  fundFilter = "";
   FUNDE = { woerter, wort: suchwort, liste, mehr, chats: treffer.size };
   fundeZeigen();
   melden(treffer.size ? `Gefunden an ${zahl(liste.length + mehr)} Stelle(n) in ${zahl(treffer.size)} Chat(s).` : `„${suchwort}“ kommt in keinem Chat vor.`);
@@ -849,7 +858,15 @@ function fundeZeigen() {
   const umfeld = el("label", { class: "check" }, "Szene: ",
     el("select", { id: "szene-umfeld", onchange: (e) => { szenenUmfeld = Number(e.target.value); } },
       [1, 2, 3, 5, 10].map((n) => el("option", { value: n, selected: n === szenenUmfeld }, `${n} Nachricht${n === 1 ? "" : "en"} davor und danach`))));
-  const eintraege = F.liste.map((f) => {
+  const proChat = new Map();
+  F.liste.forEach((f) => { const e = proChat.get(f.id) || { titel: f.titel, n: 0, t: f.t }; e.n++; proChat.set(f.id, e); });
+  if (fundFilter && !proChat.has(fundFilter)) fundFilter = "";
+  const chatWahl = proChat.size > 1 ? el("label", { class: "check" }, "Chat: ",
+    el("select", { onchange: (e) => { fundFilter = e.target.value; fundeZeigen(); } },
+      el("option", { value: "", selected: !fundFilter }, `alle ${zahl(proChat.size)} Chats`),
+      [...proChat].map(([id, e]) => { const d = new Date(e.t); return el("option", { value: id, selected: id === fundFilter },
+        `${e.titel} · ${isNaN(d) ? "ohne Datum" : fmtTag.format(d)} · ${zahl(e.n)} ${e.n === 1 ? "Stelle" : "Stellen"}`); }))) : null;
+  const eintraege = F.liste.filter((f) => !fundFilter || f.id === fundFilter).map((f) => {
     const zeit = new Date(f.t);
     return el("article", { class: "fund" },
       el("p", { class: "wer" }, el("b", {}, f.titel), " · ", isNaN(zeit) ? "ohne Datum" : fmtTag.format(zeit) + " " + fmtZeit.format(zeit),
@@ -859,7 +876,7 @@ function fundeZeigen() {
         el("button", { class: "knopf leise", type: "button", onclick: () => stelleZeigen(f.id, f.i) }, "Im Chat zeigen"),
         el("button", { class: "knopf leise", type: "button", onclick: () => szeneSichern(f.id, f.i) }, "Szene sichern")));
   });
-  $("#leser").replaceChildren(el("div", { class: "stapel" }, kopf, F.liste.length ? umfeld : "", ...eintraege));
+  $("#leser").replaceChildren(el("div", { class: "stapel" }, kopf, chatWahl, F.liste.length ? umfeld : "", ...eintraege));
   $("#leser").scrollTop = 0;
   $("#rahmen").classList.add("lesen");
 }
@@ -872,9 +889,9 @@ async function stelleZeigen(id, i) {
   const k = tagSchluessel(offen.nachrichten[i].t);
   auswahl = { von: k, bis: k };
   document.querySelectorAll(".eintrag").forEach((b) => b.setAttribute("aria-current", String(b.dataset.id === id)));
+  if (offenId !== chatSuche.chat) { chatSuche = { wort: "", treffer: [], pos: -1, chat: id }; }
+  ortZiel = i;
   leserZeigen();
-  const stapel = $("#leser .stapel");
-  if (FUNDE && stapel) stapel.prepend(el("button", { class: "knopf leise", type: "button", onclick: fundeZeigen }, "← Zurück zu den Fundstellen"));
   const ziel = $(`#leser [data-i="${i}"]`);
   if (ziel) { ziel.classList.add("ziel"); ziel.scrollIntoView({ block: "center" }); }
 }
@@ -931,6 +948,52 @@ async function szeneSichern(id, i) {
 
 // ------------------------------------------------------------ Einen Chat lesen
 let offenId = null, offen = null, auswahl = { von: null, bis: null }, mitDenkspur = false;
+// Ortsleiste: wo bin ich? (Chat, Tag, Fundstelle) und Suche nur in diesem Chat
+let ortZiel = null;            // Index der Nachricht, zu der gesprungen wurde
+let chatSuche = { wort: "", treffer: [], pos: -1 };
+function chatSucheStellen(wort) {
+  const w = wort.trim().toLowerCase();
+  chatSuche = { wort, treffer: [], pos: -1 };
+  if (!w || !offen) return;
+  offen.nachrichten.forEach((n, k) => {
+    const t = ((n.text || "") + (mitDenkspur && n.denk ? "\n" + n.denk : "")).toLowerCase();
+    if (t.includes(w)) chatSuche.treffer.push(k);
+  });
+}
+function springeZu(i) {
+  const n = offen && offen.nachrichten[i];
+  if (!n) return;
+  const k = tagSchluessel(n.t);
+  if (!(k >= auswahl.von && k <= auswahl.bis)) auswahl = { von: k, bis: k };
+  ortZiel = i;
+  leserZeigen();
+  const ziel = $(`#leser [data-i="${i}"]`);
+  if (ziel) { ziel.classList.add("ziel"); ziel.scrollIntoView({ block: "center" }); }
+}
+function chatSucheSchritt(richtung) {
+  const T = chatSuche.treffer;
+  if (!T.length) { melden(chatSuche.wort.trim() ? "In diesem Chat nicht gefunden." : "Bitte ein Wort eingeben."); return; }
+  chatSuche.pos = (chatSuche.pos + richtung + T.length) % T.length;
+  springeZu(T[chatSuche.pos]);
+}
+function ortsleiste(c) {
+  const wann = (t) => { const d = new Date(t); return isNaN(d) ? "ohne Datum" : fmtTagLang.format(d) + ", " + fmtZeit.format(d); };
+  const zielN = ortZiel != null ? c.nachrichten[ortZiel] : null;
+  const tagText = auswahl.von === auswahl.bis
+    ? (auswahl.von === "unbekannt" ? "ohne Datum" : fmtTagLang.format(new Date(auswahl.von + "T12:00")))
+    : (auswahl.von === c.tage[0] && auswahl.bis === c.tage[c.tage.length - 1] ? "alle Tage" : "mehrere Tage");
+  const eingabe = el("input", { type: "search", placeholder: "In diesem Chat suchen", value: chatSuche.wort, "aria-label": "In diesem Chat suchen",
+    onkeydown: (e) => { if (e.key === "Enter") { e.preventDefault(); if (e.target.value !== chatSuche.wort || !chatSuche.treffer.length) chatSucheStellen(e.target.value); chatSucheSchritt(1); } } });
+  const stand = chatSuche.treffer.length ? `${chatSuche.pos + 1} von ${zahl(chatSuche.treffer.length)}` : (chatSuche.wort.trim() ? "0 Treffer" : "");
+  return el("div", { class: "ort" },
+    el("div", { class: "wo" }, "Du bist in: ", el("b", {}, c.titel), " · ", tagText,
+      zielN ? el("span", {}, " · Stelle: ", wann(zielN.t), ` · Nachricht ${zahl(ortZiel + 1)} von ${zahl(c.nachrichten.length)}`) : null),
+    el("div", { class: "suche" }, eingabe,
+      el("button", { class: "knopf leise", type: "button", "aria-label": "Vorheriger Treffer", onclick: () => { if (eingabe.value !== chatSuche.wort) chatSucheStellen(eingabe.value); chatSucheSchritt(-1); } }, "↑"),
+      el("button", { class: "knopf leise", type: "button", "aria-label": "Nächster Treffer", onclick: () => { if (eingabe.value !== chatSuche.wort) chatSucheStellen(eingabe.value); chatSucheSchritt(1); } }, "↓"),
+      el("span", { class: "klein" }, stand)),
+    FUNDE ? el("button", { class: "knopf leise", type: "button", onclick: fundeZeigen }, "← Zurück zu den Fundstellen") : null);
+}
 const freigabe = { instanz: "", stand: "erteilt", denkspur: "nein", zweck: "nur privat", vertretung: "" };
 let teilGroesse = 0;   // "Zeitraum als Datei sichern": höchstens so viele Zeichen je Datei (0 = nicht aufteilen)
 
@@ -946,6 +1009,7 @@ async function chatOeffnen(id) {
   offen = await chatHolen(id);
   if (!offen) { melden("Dieser Chat ist nicht mehr gespeichert. Bitte den Export neu öffnen."); return; }
   offenId = id;
+  ortZiel = null; chatSuche = { wort: "", treffer: [], pos: -1, chat: id };
   const t = offen.tage;
   // Lange Chats beginnen beim letzten Tag, kurze werden ganz gezeigt
   auswahl = offen.anzahl > 300 ? { von: t[t.length - 1], bis: t[t.length - 1] } : { von: t[0], bis: t[t.length - 1] };
@@ -998,7 +1062,7 @@ function leserZeigen() {
     el("p", { class: "klein" }, "Aus den Werkzeugaufrufen gelesen (Artefakte, Dateien). Was außerhalb des Chats gespeichert wurde, steht hier nicht."),
     doks.map((d) => el("p", {}, el("button", { class: "knopf leise", type: "button", onclick: () => stelleZeigen(c.id, d.i) },
       `${d.titel}${d.fassungen > 1 ? " · " + zahl(d.fassungen) + " Fassungen" : ""} · ${kurzTag(c.nachrichten[d.i] && c.nachrichten[d.i].t)}`)))) : null;
-  box.replaceChildren(el("div", { class: "stapel" }, leiste, dokBlock, freigabeBlock(c, sichtbar), verlaufBauen(sichtbar)));
+  box.replaceChildren(ortsleiste(c), el("div", { class: "stapel" }, leiste, dokBlock, freigabeBlock(c, sichtbar), verlaufBauen(sichtbar)));
 }
 
 function verlaufBauen(nachrichten) {
@@ -1063,7 +1127,7 @@ document.addEventListener("selectionchange", () => {
 // Felder als Fassungslisten [{text, am}]: Weiterschreiben ergänzt datiert, nichts wird überschrieben.
 // Beobachtung · Lesarten (je Deutung und Reflexion) · gewählte Lesart mit Begründung · was daraus folgt.
 const letzte = (liste) => (liste && liste.length ? liste[liste.length - 1].text : "");
-// Vertiefung (Methodenentwurf Satzwerkstatt 05.12.2026): Ebene je Lesart (nach Pentzold), Reflexion zur Szene,
+// Vertiefung (Methodenentwurf 05.12.2026): Ebene je Lesart, Reflexion zur Szene,
 // Übertragungs-Fokus mit Handlungskategorie und Trage-Urteil. Im Alltag reicht die Grundform.
 const EBENEN = {
   "": "Ebene offen",
@@ -1813,6 +1877,133 @@ async function zeitSichern() {
     melden("Gesichert: " + name + " (nur Zahlen, keine Inhalte)");
   } catch (e) { melden("Sichern ging nicht."); }
 }
+// ------------------------------------------------------------ Gesprächszeit
+// Schätzt aus den Zeitstempeln, wie lange im Gespräch gearbeitet wurde. Nur Zahlen, keine Inhalte, nichts verlässt den Browser.
+// Regel: Zwei aufeinanderfolgende Nachrichten gehören zu einem Arbeitsblock, wenn höchstens PAUSE Minuten dazwischen liegen;
+// die Zeit innerhalb der Blöcke wird gezählt. Über alle Chats zusammen zählt parallele Arbeit nur einmal.
+let GZEIT = null; // { punkte: [{ms, chat, feld, du}], ohne, pause }
+async function gespraechszeit() {
+  melden("Sammle Zeitstempel …");
+  const punkte = []; let ohne = 0;
+  const sammeln = (c) => {
+    const feld = feldVon(c);
+    c.nachrichten.forEach((n) => {
+      if (!n.text && !n.denk) return;
+      const ms = n.t ? Date.parse(n.t) : NaN;
+      if (isNaN(ms)) { ohne++; return; }
+      punkte.push({ ms, chat: c.id, feld, du: !!n.du });
+    });
+  };
+  if (BEISPIEL) BEISPIEL_CHATS.forEach(sammeln);
+  else {
+    FLUECHTIG.forEach(sammeln);
+    const d = await db();
+    await new Promise((ok) => {
+      const r = d.transaction("chats").objectStore("chats").openCursor();
+      r.onsuccess = () => { const cur = r.result; if (!cur) return ok(); sammeln(cur.value); cur.continue(); };
+      r.onerror = () => ok();
+    });
+  }
+  punkte.sort((a, b) => a.ms - b.ms);
+  GZEIT = { punkte, ohne, pause: (GZEIT && GZEIT.pause) || 15 };
+  gzeitZeigen();
+}
+// Zählt Blockzeit in einer zeitlich sortierten Liste. Zeit eines Abstands wird dem Monat des späteren Zeitpunkts zugeschlagen.
+function blockZeit(liste, pauseMs, proMonat) {
+  let summe = 0, bloecke = 0;
+  for (let i = 0; i < liste.length; i++) {
+    const p = liste[i], monat = tagSchluessel(p.ms).slice(0, 7);
+    const abstand = i ? p.ms - liste[i - 1].ms : Infinity;
+    if (abstand <= pauseMs) { summe += abstand; if (proMonat) proMonat[monat] = (proMonat[monat] || 0) + abstand; }
+    else bloecke++;
+  }
+  return { summe, bloecke };
+}
+function gzeitRechnen() {
+  const { punkte, pause } = GZEIT, pauseMs = pause * 60000;
+  const monate = {};
+  const gesamt = blockZeit(punkte, pauseMs, monate);
+  // Je Chat einzeln gezählt: parallele Arbeit zählt hier mehrfach.
+  const jeChat = new Map();
+  punkte.forEach((p) => { if (!jeChat.has(p.chat)) jeChat.set(p.chat, []); jeChat.get(p.chat).push(p); });
+  let summeChats = 0;
+  jeChat.forEach((l) => { summeChats += blockZeit(l, pauseMs).summe; });
+  // Je Feld (Plattform): innerhalb des Felds parallele Chats einmal.
+  const jeFeld = new Map();
+  punkte.forEach((p) => { if (!jeFeld.has(p.feld)) jeFeld.set(p.feld, []); jeFeld.get(p.feld).push(p); });
+  const felder = [...jeFeld].map(([feld, l]) => ({ feld, ms: blockZeit(l, pauseMs).summe, nachrichten: l.length })).sort((a, b) => b.ms - a.ms);
+  // Tage, Wechsel zwischen Chats (eigene Nachrichten nacheinander in verschiedenen Chats, ohne Pause dazwischen)
+  const tage = {}, wechsel = {};
+  let letzteEigene = null;
+  punkte.forEach((p) => {
+    const tag = tagSchluessel(p.ms), monat = tag.slice(0, 7);
+    (tage[monat] = tage[monat] || new Set()).add(tag);
+    if (!p.du) return;
+    if (letzteEigene && p.ms - letzteEigene.ms <= pauseMs && p.chat !== letzteEigene.chat) wechsel[monat] = (wechsel[monat] || 0) + 1;
+    letzteEigene = p;
+  });
+  const zeilen = Object.keys(tage).sort().map((m) => ({ monat: m, ms: monate[m] || 0, tage: tage[m].size, wechsel: wechsel[m] || 0 }));
+  const alleTage = zeilen.reduce((n, z) => n + z.tage, 0), alleWechsel = zeilen.reduce((n, z) => n + z.wechsel, 0);
+  return { gesamt: gesamt.summe, bloecke: gesamt.bloecke, summeChats, felder, zeilen, alleTage, alleWechsel, chats: jeChat.size };
+}
+const stunden = (ms) => (ms / 3600000).toLocaleString("de-DE", { maximumFractionDigits: ms < 36000000 ? 1 : 0 });
+const stdMin = (ms) => { const m = Math.round(ms / 60000); return Math.floor(m / 60) + " h " + String(m % 60).padStart(2, "0") + " min"; };
+function gzeitZeigen() {
+  offen = null; offenId = null;
+  $("#rahmen").classList.add("lesen");
+  const r = gzeitRechnen(), anzahl = GZEIT.punkte.length;
+  const td = (x, rechts) => el("td", { style: "padding:4px 8px;" + (rechts ? "text-align:right;font-variant-numeric:tabular-nums" : "") }, x);
+  const th = (x, rechts) => el("th", { style: "padding:4px 8px;text-align:" + (rechts ? "right" : "left") }, x);
+  const kachel = (wert, text) => el("div", { style: "border:1px solid var(--linie);border-radius:10px;padding:10px 14px;min-width:150px" },
+    el("div", { style: "font-size:24px;font-weight:600;font-variant-numeric:tabular-nums" }, wert), el("div", { class: "klein" }, text));
+  const pauseWahl = el("select", { onchange: (e) => { GZEIT.pause = Number(e.target.value); gzeitZeigen(); } },
+    [5, 10, 15, 20, 30].map((m) => el("option", { value: m, selected: GZEIT.pause === m }, m + " Minuten")));
+  const parallel = r.gesamt ? r.summeChats / r.gesamt : 1;
+  const monatsTabelle = el("div", { style: "overflow-x:auto" }, el("table", { style: "border-collapse:collapse;font-size:14px" },
+    el("thead", {}, el("tr", {}, th("Monat"), th("Stunden", 1), th("Tage mit Gespräch", 1), th("je Tag", 1), th("Wechsel zwischen Chats", 1))),
+    el("tbody", {}, ...r.zeilen.map((z) => el("tr", { style: "border-top:1px solid var(--linie)" },
+      td(z.monat), td(stunden(z.ms), 1), td(zahl(z.tage), 1), td(z.tage ? stdMin(z.ms / z.tage) : "–", 1), td(zahl(z.wechsel), 1))),
+      el("tr", { style: "border-top:2px solid var(--linie);font-weight:600" },
+        td("zusammen"), td(stunden(r.gesamt), 1), td(zahl(r.alleTage), 1), td(r.alleTage ? stdMin(r.gesamt / r.alleTage) : "–", 1), td(zahl(r.alleWechsel), 1)))));
+  const feldTabelle = el("div", { style: "overflow-x:auto" }, el("table", { style: "border-collapse:collapse;font-size:14px" },
+    el("thead", {}, el("tr", {}, th("Feld"), th("Nachrichten", 1), th("Stunden", 1))),
+    el("tbody", {}, ...r.felder.map((f) => el("tr", { style: "border-top:1px solid var(--linie)" }, td(f.feld), td(zahl(f.nachrichten), 1), td(stunden(f.ms), 1))))));
+  $("#leser").replaceChildren(el("div", { class: "stapel" },
+    el("div", { class: "leiste" },
+      el("button", { class: "knopf leise zurueck", type: "button", onclick: () => $("#rahmen").classList.remove("lesen") }, "← Alle Chats"),
+      el("h2", {}, "Gesprächszeit"),
+      el("p", { class: "klein" }, "Geschätzt aus den Zeitstempeln. Liegen zwischen zwei Nachrichten höchstens so viele Minuten wie unten eingestellt, zählt die Zeit dazwischen als Gespräch; " +
+        "eine längere Lücke beendet einen Arbeitsblock. Lesen nach der letzten Nachricht eines Blocks fehlt, die Zahl ist also eher knapp. Nur Zahlen, nichts verlässt diesen Browser."),
+      el("div", { class: "reihe" }, el("label", {}, "Pause beendet einen Block ab: ", pauseWahl),
+        el("button", { class: "knopf leise", type: "button", onclick: gzeitSichern }, "Tabelle sichern"))),
+    el("div", { class: "reihe", style: "flex-wrap:wrap;gap:10px" },
+      kachel(stunden(r.gesamt) + " h", "im Gespräch, alle Chats zusammen (parallele Chats zählen einmal)"),
+      kachel(stunden(r.summeChats) + " h", "jeder Chat einzeln gezählt (parallele Chats zählen mehrfach)"),
+      kachel(parallel.toLocaleString("de-DE", { maximumFractionDigits: 1 }) + " ×", "so viele Chats waren im Schnitt gleichzeitig offen"),
+      kachel(zahl(r.alleWechsel), "Wechsel zwischen Chats ohne Pause (deine Nachrichten)")),
+    el("p", { class: "klein" }, zahl(anzahl) + " Nachrichten mit Zeitstempel in " + zahl(r.chats) + " Chats, " + zahl(r.bloecke) + " Arbeitsblöcke" +
+      (GZEIT.ohne ? "; " + zahl(GZEIT.ohne) + (GZEIT.ohne === 1 ? " Nachricht ohne Zeitstempel ist" : " Nachrichten ohne Zeitstempel sind") + " nicht mitgezählt." : ".")),
+    el("h3", {}, "Je Monat"), monatsTabelle,
+    el("h3", {}, "Je Feld"), el("p", { class: "klein" }, "Innerhalb eines Felds zählen parallele Chats einmal. Die Felder zusammen ergeben mehr als die Gesamtzeit, wenn du gleichzeitig in mehreren Feldern warst."),
+    feldTabelle));
+  $("#leser").scrollTop = 0;
+  melden("Gesprächszeit fertig.");
+}
+async function gzeitSichern() {
+  const r = gzeitRechnen();
+  const z = ["Pause in Minuten;" + GZEIT.pause, "Stunden alle Chats zusammen;" + stunden(r.gesamt), "Stunden je Chat einzeln;" + stunden(r.summeChats), "",
+    "Monat;Stunden;Tage mit Gespräch;Wechsel zwischen Chats"];
+  r.zeilen.forEach((x) => z.push([x.monat, stunden(x.ms), x.tage, x.wechsel].join(";")));
+  z.push("", "Feld;Nachrichten;Stunden");
+  r.felder.forEach((f) => z.push([f.feld, f.nachrichten, stunden(f.ms)].join(";")));
+  const text = "\uFEFF" + z.join("\n"), name = "Gespraechszeit_" + jetzt().slice(0, 10) + ".csv";
+  const dl = window.claude && window.claude.use ? await window.claude.use("downloads").catch(() => null) : null;
+  try {
+    if (dl) await dl.save({ filename: name, data: text });
+    else { const l = el("a", { href: URL.createObjectURL(new Blob([text], { type: "text/csv" })), download: name }); document.body.append(l); l.click(); l.remove(); }
+    melden("Gesichert: " + name + " (nur Zahlen, keine Inhalte)");
+  } catch (e) { melden("Sichern ging nicht."); }
+}
 // Prüfung der Fundstellen: Erst durch Lesen entsteht eine Zahl (gegen den Ankereffekt roher Treffer, 06.12.2026).
 // Gespeichert nur in diesem Browser: Schlüssel Chat#Nachricht#Klasse → passt | fehl | unklar
 let PRUEF = {};
@@ -1913,6 +2104,7 @@ function anleitungZeigen() {
 
 $("#feldvergleich").addEventListener("click", feldvergleich);
 $("#bestandzeit").addEventListener("click", bestandNachZeit);
+$("#gzeit").addEventListener("click", gespraechszeit);
 $("#anleitung").addEventListener("click", anleitungZeigen);
 
 // ------------------------------------------------------------ Freigabe und Sichern
